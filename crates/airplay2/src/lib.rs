@@ -126,8 +126,12 @@ pub struct Session {
     nonce: u64,
     pending: Vec<u8>,
     packets_sent: u64,
-    /// Event channel port the receiver advertised (not used yet).
+    /// Event channel port the receiver advertised.
     event_port: u64,
+    /// The encrypted event-channel connection, kept open for the session.
+    _event: Option<hap::http::Http>,
+    /// Last time we sent the RTSP /feedback keep-alive.
+    last_feedback: Instant,
 }
 
 impl Session {
@@ -203,6 +207,35 @@ impl Session {
             .as_dictionary()
             .and_then(|d| dict_int(d, "eventPort"))
             .unwrap_or(0);
+
+        // ---- 1b. event channel ---------------------------------------------
+        // pyatv opens a second, separately-encrypted connection to the
+        // advertised event port (its own transient pair-setup, keys from
+        // "Events-Salt"). Receivers appear to expect it before audio starts.
+        // Off by default: on this firmware the second pair-setup stalls ~15 s
+        // before AUDIO SETUP, which makes the sender unusable. We do not
+        // consume events yet, so the channel buys nothing today — enable with
+        // WA_EVENT=1 when that work lands.
+        let want_event = std::env::var_os("WA_EVENT").is_some();
+        let event_conn = if want_event && event_port != 0 {
+            match hap::secure_connection(
+                host,
+                event_port as u16,
+                b"Events-Salt",
+                b"Events-Write-Encryption-Key",
+                b"Events-Read-Encryption-Key",
+            ) {
+                Ok(conn) => Some(conn),
+                Err(e) => {
+                    if std::env::var_os("WA_HAP_DEBUG").is_some() {
+                        eprintln!("event channel setup failed: {e}");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         // ---- 2. audio stream SETUP ----------------------------------------
         let shk = random_32();
@@ -329,6 +362,8 @@ impl Session {
             pending: Vec::with_capacity(4096),
             packets_sent: 0,
             event_port,
+            _event: event_conn,
+            last_feedback: Instant::now() - Duration::from_secs(10),
         })
     }
 
@@ -346,45 +381,37 @@ impl Session {
 
     /// Stream interleaved f32 stereo PCM at 44.1 kHz. Leftovers carry over.
     pub fn send_pcm(&mut self, samples: &[f32]) -> Result<(), Error> {
-        for s in samples {
-            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            self.pending.extend_from_slice(&v.to_le_bytes()); // AirPlay wants little-endian
-        }
+        // AirPlay's PCM is big-endian L16 — pyatv's `_to_audio_samples`
+        // byteswaps on little-endian hosts for exactly this reason. Sending
+        // native little-endian samples plays as loud static. WA_PCM_LE=1
+        // forces little-endian for debugging only.
+        let little_endian = std::env::var_os("WA_PCM_LE").is_some();
+        pcm_to_wire(samples, little_endian, &mut self.pending);
         let packet_bytes = FRAMES_PER_PACKET * 2 * 2; // 352 frames, stereo, i16
         while self.pending.len() >= packet_bytes {
             let rest = self.pending.split_off(packet_bytes);
             let payload = std::mem::replace(&mut self.pending, rest);
             self.send_packet(&payload)?;
         }
+        // pyatv keeps the session alive with an RTSP POST /feedback every
+        // two seconds; receivers use it as a liveness signal.
+        if self.last_feedback.elapsed() >= Duration::from_secs(2) {
+            let _ = self.http.rtsp("POST", "/feedback", &[], &[]);
+            self.last_feedback = Instant::now();
+        }
         Ok(())
     }
 
     fn send_packet(&mut self, payload: &[u8]) -> Result<(), Error> {
-        let mut header = [0u8; 12];
-        header[0] = 0x80;
-        header[1] = if self.packets_sent == 0 { 0xE0 } else { 0x60 };
-        header[2..4].copy_from_slice(&self.seq.to_be_bytes());
-        header[4..8].copy_from_slice(&self.rtptime.to_be_bytes());
-        header[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
-
-        // Nonce: 4 zero bytes + 8-byte LE counter, AAD = timestamp|ssrc.
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[4..].copy_from_slice(&self.nonce.to_le_bytes());
-        let mut buf = payload.to_vec();
-        let tag = self
-            .cipher
-            .encrypt_in_place_detached(
-                Nonce::from_slice(&nonce_bytes),
-                &header[4..12],
-                &mut buf,
-            )
-            .expect("in-place encryption cannot fail");
-
-        let mut packet = Vec::with_capacity(12 + buf.len() + 8);
-        packet.extend_from_slice(&header);
-        packet.extend_from_slice(&buf);
-        packet.extend_from_slice(&tag);
-        packet.extend_from_slice(&nonce_bytes[4..12]);
+        let packet = build_audio_packet(
+            &self.cipher,
+            self.nonce,
+            self.seq,
+            self.rtptime,
+            self.ssrc,
+            self.packets_sent == 0,
+            payload,
+        );
 
         self.audio
             .send_to(&packet, (self.host.as_str(), self.data_port))?;
@@ -473,6 +500,117 @@ fn control_loop(
             }
             first = false;
             last_sync = Instant::now();
+        }
+    }
+}
+
+/// Build one AirPlay 2 audio packet:
+/// `RTP header | ChaCha20-Poly1305 ciphertext+tag | last 8 bytes of the nonce`.
+///
+/// The AAD is the header's timestamp+ssrc (`header[4..12]`), the nonce is
+/// four zero bytes followed by the 8-byte little-endian counter, and the
+/// first packet of a stream carries payload type `0xE0` instead of `0x60`.
+fn build_audio_packet(
+    cipher: &ChaCha20Poly1305,
+    nonce: u64,
+    seq: u16,
+    rtptime: u32,
+    ssrc: u32,
+    first: bool,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut header = [0u8; 12];
+    header[0] = 0x80;
+    header[1] = if first { 0xE0 } else { 0x60 };
+    header[2..4].copy_from_slice(&seq.to_be_bytes());
+    header[4..8].copy_from_slice(&rtptime.to_be_bytes());
+    header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes[4..].copy_from_slice(&nonce.to_le_bytes());
+
+    let mut buf = payload.to_vec();
+    let tag = cipher
+        .encrypt_in_place_detached(
+            Nonce::from_slice(&nonce_bytes),
+            &header[4..12],
+            &mut buf,
+        )
+        .expect("in-place encryption cannot fail");
+
+    let mut packet = Vec::with_capacity(12 + buf.len() + 16 + 8);
+    packet.extend_from_slice(&header);
+    packet.extend_from_slice(&buf);
+    packet.extend_from_slice(&tag);
+    packet.extend_from_slice(&nonce_bytes[4..12]);
+    packet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cipher() -> ChaCha20Poly1305 {
+        ChaCha20Poly1305::new(Key::from_slice(&[9u8; 32]))
+    }
+
+    #[test]
+    fn audio_packet_layout_and_header_fields() {
+        let payload = vec![0x22u8; FRAMES_PER_PACKET * 4];
+        let packet = build_audio_packet(&cipher(), 0, 0x1234, 66_150, 0x00AB_CDEF, true, &payload);
+
+        // header + ciphertext + tag + 8-byte nonce suffix
+        assert_eq!(packet.len(), 12 + payload.len() + 16 + 8);
+        assert_eq!(packet[0], 0x80);
+        assert_eq!(packet[1], 0xE0, "first packet carries 0xE0");
+        assert_eq!(&packet[2..4], &0x1234u16.to_be_bytes());
+        assert_eq!(&packet[4..8], &66_150u32.to_be_bytes());
+        assert_eq!(&packet[8..12], &0x00AB_CDEFu32.to_be_bytes());
+        // nonce suffix is the counter, little-endian, all zero for the first
+        assert_eq!(&packet[packet.len() - 8..], &[0u8; 8]);
+    }
+
+    #[test]
+    fn subsequent_packets_use_0x60_and_carry_the_counter() {
+        let first = build_audio_packet(&cipher(), 0, 1, 100, 7, false, &[0u8; 8]);
+        assert_eq!(first[1], 0x60);
+        let second = build_audio_packet(&cipher(), 5, 2, 452, 7, false, &[0u8; 8]);
+        let mut expected = [0u8; 8];
+        expected[..].copy_from_slice(&5u64.to_le_bytes());
+        assert_eq!(&second[second.len() - 8..], &expected);
+        assert_ne!(first, second, "different nonces must give different packets");
+    }
+
+    #[test]
+    fn pcm_is_big_endian_by_default() {
+        let mut wire = Vec::new();
+        pcm_to_wire(&[0.5, -0.5, 0.0], false, &mut wire);
+        assert_eq!(wire, vec![0x40, 0x00, 0xC0, 0x00, 0x00, 0x00]);
+
+        let mut le = Vec::new();
+        pcm_to_wire(&[0.5, -0.5, 0.0], true, &mut le);
+        assert_eq!(le, vec![0x00, 0x40, 0x00, 0xC0, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn payload_is_actually_encrypted() {
+        let payload = vec![0u8; 64];
+        let packet = build_audio_packet(&cipher(), 0, 1, 1, 1, false, &payload);
+        let body = &packet[12..12 + payload.len()];
+        assert!(body.iter().any(|b| *b != 0), "ciphertext must not be plaintext");
+    }
+}
+
+/// Convert interleaved f32 samples to 16-bit PCM, big-endian unless asked
+/// otherwise (see the note in `send_pcm`).
+fn pcm_to_wire(samples: &[f32], little_endian: bool, out: &mut Vec<u8>) {
+    out.reserve(samples.len() * 2);
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        if little_endian {
+            out.extend_from_slice(&v.to_le_bytes());
+        } else {
+            out.extend_from_slice(&v.to_be_bytes());
         }
     }
 }

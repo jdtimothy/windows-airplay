@@ -209,10 +209,17 @@ session itself is still unimplemented, so nothing is sent to a receiver yet.
    AAD = the header's timestamp+ssrc, the 8-byte nonce appended, plus RTCP
    sync packets once a second on the receiver's control port and
    retransmission replies from a 512-packet backlog.
-   Verified on hardware: SETUP returns a data port and ~1250 packets stream
-   in 10 s with real levels. **Audibility is not yet confirmed** — next
-   suspects if the speaker stays quiet: the event channel, PCM byte order,
-   and the `/feedback` keep-alive pyatv also sends.
+   Verified on hardware: SETUP returns a data port, packets stream at
+   125/s with real levels, and the HomePod *does* play them — the first
+   audible test produced **loud static, not a tone**, which is the classic
+   wrong-sample-format symptom. Cause and fix: AirPlay's PCM is
+   **big-endian L16** (pyatv's `_to_audio_samples` byteswaps on
+   little-endian hosts for exactly this reason); we were sending native
+   little-endian. Big-endian is now the default, with `WA_PCM_LE=1` kept for
+   debugging.
+   The event channel is opt-in (`WA_EVENT=1`): on this firmware the second
+   pair-setup stalls ~15 s before AUDIO SETUP, which is unusable, and we do
+   not consume events yet. A `/feedback` keep-alive runs every 2 s.
    *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
    `application/x-apple-binary-plist` when the request carries a
    `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s

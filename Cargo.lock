@@ -14,11 +14,11 @@ dependencies = [
 
 [[package]]
 name = "airplay-core"
-version = "0.0.6"
+version = "0.0.7"
 
 [[package]]
 name = "airplay2"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "audio-capture"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "cpal",
 ]
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "discovery"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "airplay-core",
  "mdns-sd",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "airplay-core",
 ]
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "hap"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "raop"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "mdns-sd",
 ]
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "windows-airplay-cli"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "airplay-core",
  "airplay2",

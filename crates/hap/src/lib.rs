@@ -196,7 +196,9 @@ fn setup(host: &str, port: u16) -> Result<(http::Http, Keys), PairError> {
         client.verify_server(&b_pub, &salt, m2)?;
     }
 
-    // 7. Derive the control-channel keys.
+    // 7. Derive the control-channel keys (and remember the secret so a
+    // second channel, e.g. events, can derive its own keys).
+    SHARED.with(|s| *s.borrow_mut() = outcome.shared.clone());
     Ok((http, derive_keys(&outcome.shared)?))
 }
 
@@ -250,16 +252,65 @@ pub fn pair_and_verify(host: &str, port: u16) -> Result<Paired, PairError> {
     })
 }
 
-fn derive_keys(shared: &[u8]) -> Result<Keys, PairError> {
+/// Derive a read/write key pair with HKDF-SHA512.
+///
+/// The control channel uses salt `Control-Salt` with `Control-*-Encryption-Key`
+/// labels; the event channel uses `Events-Salt` with `Events-*-Encryption-Key`.
+pub fn derive_keys_with(
+    shared: &[u8],
+    salt: &[u8],
+    write_info: &[u8],
+    read_info: &[u8],
+) -> Result<Keys, PairError> {
     use hkdf::Hkdf;
-    let hk = Hkdf::<Sha512>::new(Some(b"Control-Salt"), shared);
+    let hk = Hkdf::<Sha512>::new(Some(salt), shared);
     let mut write = [0u8; 32];
     let mut read = [0u8; 32];
-    hk.expand(b"Control-Write-Encryption-Key", &mut write)
+    hk.expand(write_info, &mut write)
         .map_err(|_| PairError::Srp(srp::SrpError::Arithmetic("hkdf write key".into())))?;
-    hk.expand(b"Control-Read-Encryption-Key", &mut read)
+    hk.expand(read_info, &mut read)
         .map_err(|_| PairError::Srp(srp::SrpError::Arithmetic("hkdf read key".into())))?;
     Ok(Keys { write, read })
+}
+
+fn derive_keys(shared: &[u8]) -> Result<Keys, PairError> {
+    derive_keys_with(
+        shared,
+        b"Control-Salt",
+        b"Control-Write-Encryption-Key",
+        b"Control-Read-Encryption-Key",
+    )
+}
+
+/// Pair on a fresh connection and return it already upgraded to encryption.
+///
+/// The event channel the receiver advertises is set up this way: its own
+/// transient pair-setup, then keys derived with `Events-Salt` and the
+/// `Events-*-Encryption-Key` labels.
+pub fn secure_connection(
+    host: &str,
+    port: u16,
+    salt: &[u8],
+    write_info: &[u8],
+    read_info: &[u8],
+) -> Result<http::Http, PairError> {
+    let (mut http, _control_keys) = setup(host, port)?;
+    // `setup` derives the control keys from the same SRP secret; re-derive
+    // the channel-specific pair from the shared secret it already used.
+    let shared = last_shared_secret();
+    let keys = derive_keys_with(&shared, salt, write_info, read_info)?;
+    http.upgrade(&keys.write, &keys.read);
+    Ok(http)
+}
+
+thread_local! {
+    /// The most recent SRP shared secret, so channel-specific key derivation
+    /// does not need a second pairing exchange.
+    static SHARED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn last_shared_secret() -> Vec<u8> {
+    SHARED.with(|s| s.borrow().clone())
 }
 
 #[cfg(test)]

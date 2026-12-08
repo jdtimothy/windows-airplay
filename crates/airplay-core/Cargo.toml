@@ -3,4 +3,18 @@ name = "airplay-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Receiver model and mDNS TXT parsing for AirPlay 2 senders (pure Rust, no I/O yet)"
+description = "Receiver model, mDNS TXT parsing, and (behind the `discovery` feature) mDNS discovery for AirPlay 2 senders"
+
+[features]
+default = []
+# Live mDNS browsing via mdns-sd. Off by default so the parser/model
+# core stays dependency-free; the CLI and (later) the engine enable it.
+# mdns-sd licence: Apache-2.0 OR MIT (checked 2026-12-07, crates.io) —
+# compatible with this repo's MIT licence. Its transitive deps were
+# checked the same day via `cargo metadata`: all MIT, Apache-2.0, or
+# BSD-3-Clause (flume, fastrand, futures-*, if-addrs, libc, lock_api,
+# log, mio, scopeguard, socket2, socket-pktinfo, spin) — no GPL.
+discovery = ["dep:mdns-sd"]
+
+[dependencies]
+mdns-sd = { version = "0.22", optional = true }

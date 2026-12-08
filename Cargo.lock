@@ -15,6 +15,9 @@ dependencies = [
 [[package]]
 name = "airplay-core"
 version = "0.0.7"
+dependencies = [
+ "mdns-sd",
+]
 
 [[package]]
 name = "airplay2"

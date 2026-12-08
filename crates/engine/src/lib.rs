@@ -136,8 +136,11 @@ impl Engine {
     /// Begin connecting to the selected receiver.
     ///
     /// Scaffold behaviour: transitions to `Connecting` and records the
-    /// honest blocker — the pairing/SETUP milestone is step 2 in the
-    /// README. When the session layer lands, this is where it plugs in.
+    /// honest blocker — the pairing/session state machine exists in
+    /// `airplay_core::session` (Step 2 scaffold, see `docs/PAIRING.md`),
+    /// but no transport in this build performs HAP pair-setup yet, so
+    /// there is no session to stream over. When the `airplay-session`
+    /// transport lands, this is where it plugs in.
     pub fn connect(&mut self) -> Result<(), EngineError> {
         if self.state == EngineState::Streaming {
             return Err(EngineError::WrongState("already streaming"));
@@ -148,7 +151,8 @@ impl Engine {
         self.state = EngineState::Connecting;
         self.state = EngineState::Failed;
         self.last_error = Some(
-            "AirPlay 2 session not implemented yet — pairing is milestone 2 (see README)"
+            "AirPlay 2 session not wired yet — pairing scaffold is in airplay-core::session, \
+             HAP transport is pending the hardware step (see docs/PAIRING.md)"
                 .to_string(),
         );
         Err(EngineError::Session(self.last_error.clone().unwrap()))
@@ -228,6 +232,6 @@ mod tests {
         e.select("Desk Right").unwrap();
         assert!(e.connect().is_err());
         assert_eq!(e.state(), EngineState::Failed);
-        assert!(e.last_error().unwrap().contains("milestone 2"));
+        assert!(e.last_error().unwrap().contains("docs/PAIRING.md"));
     }
 }

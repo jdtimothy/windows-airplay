@@ -23,13 +23,22 @@ before touching the protocol layer — the stack choices are deliberate.
 
 ## Build & test
 
-Scaffold crates (zero external dependencies):
+Dependencies are deliberate and few:
+
+- `crates/airplay-core`, `crates/engine` — **zero dependencies**, pure Rust.
+- `crates/discovery` — `mdns-sd` only.
+- `crates/audio-capture` — `cpal` on `cfg(windows)` only; the trait, the
+  PCM contract and the re-chunker are dependency-free.
 
 ```powershell
-cargo build          # workspace: airplay-core, audio-capture, engine, cli
-cargo test           # unit tests, all crates
-cargo run -p windows-airplay-cli -- --help
+cargo build
+cargo test                            # unit tests, all crates
+cargo run -p windows-airplay-cli -- discover --timeout 5
+cargo run -p windows-airplay-cli -- capture --seconds 5
 ```
+
+Don't grow the engine crates' dependency list: `airplay-core` and `engine`
+must keep building and testing on Linux/macOS too.
 
 On Windows, for the real app (later milestones):
 

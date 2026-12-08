@@ -4,3 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "System-mix audio capture abstraction (WASAPI loopback lands behind this trait)"
+
+# Only Windows pulls the audio stack in; the trait, PCM contract and
+# re-chunker stay dependency-free and testable on any OS.
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18"
+

@@ -102,10 +102,19 @@ pub struct Receiver {
     /// TXT `osvers`, when advertised (e.g. "27.0").
     pub os_version: Option<String>,
     /// Group id (first UUID of a possibly-compound `gid`).
+    ///
+    /// Two receivers advertising the *same* group id are one logical
+    /// group — a Home-app stereo pair advertises one `gid` on both
+    /// halves (verified on HomePod OS 27.2.1: Bedroom and Bedroom (2)
+    /// both send `gid=F9C11CD3-…+0+A5E20756-…`).
     pub group_id: Option<String>,
-    /// True when TXT `pi`/`psi` indicates this receiver is one half of a
-    /// Home-app stereo pair presented as its own service. V1 treats any
-    /// receiver as one selectable speaker regardless.
+    /// TXT `gpn` — the Home app's group name, when advertised.
+    pub group_name: Option<String>,
+    /// TXT `tsm` == `2`, the receiver's own claim of stereo mode.
+    pub stereo_mode: bool,
+    /// True once discovery sees another receiver with the same
+    /// [`group_id`](Self::group_id) (see [`mark_stereo_pairs`]). V1 still
+    /// treats each advertised service as one selectable speaker.
     pub is_stereo_pair_member: bool,
     pub features: Features,
 }
@@ -128,9 +137,12 @@ impl Receiver {
             source_version: get("srcvers"),
             os_version: get("osvers"),
             group_id: get("gid").and_then(|v| parse_group_uuid(&v)),
-            // A stereo pair advertises a shared pair id (`psi`/`pi`);
-            // presence of either is our scaffold-level hint.
-            is_stereo_pair_member: txt.contains_key("psi") || txt.contains_key("pi"),
+            group_name: get("gpn"),
+            stereo_mode: get("tsm").map(|v| v.trim() == "2").unwrap_or(false),
+            // Filled in by mark_stereo_pairs once the whole set is known:
+            // `pi`/`psi` are advertised by every receiver (including a
+            // lone Apple TV), so they say nothing about pairing.
+            is_stereo_pair_member: false,
             features: get("features")
                 .map(|f| Features::parse(&f))
                 .unwrap_or_default(),
@@ -154,6 +166,33 @@ impl Receiver {
             .as_deref()
             .map(|m| m.starts_with("AudioAccessory"))
             .unwrap_or(false)
+    }
+}
+
+/// Mark receivers that belong to the same AirPlay 2 group.
+///
+/// A Home-app stereo pair advertises one `gid` on both halves, so a group
+/// id shared by two or more receivers *is* the pair (hardware note
+/// 2026-12-08, HomePod OS 27.2.1: two `AudioAccessory6,1` in the Bedroom
+/// with identical compound `gid`/`gpn`, while a lone Apple TV advertises a
+/// unique one). `pi`/`psi` are present on every receiver and are not a
+/// pairing signal.
+///
+/// Call once per completed discovery sweep, before handing the list to the
+/// engine or the UI.
+pub fn mark_stereo_pairs(receivers: &mut [Receiver]) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for r in receivers.iter() {
+        if let Some(gid) = &r.group_id {
+            *counts.entry(gid.clone()).or_default() += 1;
+        }
+    }
+    for r in receivers.iter_mut() {
+        r.is_stereo_pair_member = r
+            .group_id
+            .as_ref()
+            .map(|gid| counts.get(gid).copied().unwrap_or(0) > 1)
+            .unwrap_or(false);
     }
 }
 
@@ -215,5 +254,39 @@ mod tests {
         assert_eq!(r.os_version.as_deref(), Some("27.0"));
         assert!(r.group_id.is_some());
         assert!(r.describe().contains("Desk Right"));
+    }
+
+    #[test]
+    fn shared_gid_marks_a_stereo_pair_and_a_lone_receiver_does_not() {
+        let pair_txt = txt(&[
+            ("model", "AudioAccessory6,1"),
+            ("gid", "F9C11CD3-7E29-5717-AB1C-2488E2A22367+0+A5E20756-CD51-44CF-915C-B32BC603BD24"),
+            ("gpn", "Bedroom"),
+            ("tsm", "2"),
+        ]);
+        let lone_txt = txt(&[
+            ("model", "AppleTV14,1"),
+            ("gid", "95092117-DADF-4850-986E-F3CB76CA534B+0"),
+        ]);
+
+        let mut rs = vec![
+            Receiver::from_txt("Bedroom", "192.168.4.61", 7000, &pair_txt),
+            Receiver::from_txt("Bedroom (2)", "192.168.4.98", 7000, &pair_txt),
+            Receiver::from_txt("Living Room TV", "192.168.4.175", 7000, &lone_txt),
+        ];
+        assert_eq!(rs[0].group_name.as_deref(), Some("Bedroom"));
+        assert!(rs[0].stereo_mode);
+
+        mark_stereo_pairs(&mut rs);
+        assert!(rs[0].is_stereo_pair_member && rs[1].is_stereo_pair_member);
+        assert!(!rs[2].is_stereo_pair_member);
+    }
+
+    #[test]
+    fn pi_psi_alone_do_not_claim_a_pair() {
+        // Every receiver (even a lone Apple TV) advertises pi/psi.
+        let props = txt(&[("pi", "d97a35f2"), ("psi", "E0BC7748")]);
+        let r = Receiver::from_txt("Kitchen", "192.168.5.122", 7000, &props);
+        assert!(!r.is_stereo_pair_member);
     }
 }

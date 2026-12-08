@@ -12,4 +12,5 @@ path = "src/main.rs"
 [dependencies]
 airplay-core = { path = "../../crates/airplay-core" }
 audio-capture = { path = "../../crates/audio-capture" }
+discovery = { path = "../../crates/discovery" }
 engine = { path = "../../crates/engine" }

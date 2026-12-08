@@ -1,28 +1,44 @@
-//! windows-airplay CLI — the scaffold's runnable front-end.
+//! windows-airplay CLI — the runnable front-end for the engine.
 //!
-//! Today it proves the workspace builds and exercises the engine's
-//! state machine. `discover` is where the `mdns-sd` browse lands in
-//! milestone 1 (see README, "Next 3 build steps").
+//! Working today, on real hardware:
+//!
+//! * `discover` — mDNS browse of `_airplay._tcp.local.` through
+//!   `airplay-core`'s TXT parser, listing the receivers on the LAN.
+//! * `capture` — WASAPI loopback of the default render endpoint,
+//!   re-chunked to 44.1 kHz / 352 frames, with per-window level readout.
+//!
+//! Not here yet: the AirPlay 2 session itself (HAP pairing → SETUP → ALAC
+//! over encrypted RTP). See README "Next 3 build steps", step 2.
 
+use airplay_core::Receiver;
 use engine::Engine;
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-windows-airplay — system audio to AirPlay speakers (scaffold)
+windows-airplay — system audio to AirPlay speakers
 
 USAGE:
-    windows-airplay <command>
+    windows-airplay <command> [options]
 
 COMMANDS:
-    discover    List AirPlay receivers on the LAN (milestone 1: not wired yet)
-    status      Print engine state
-    version     Print version
-    help        This text
+    discover [--timeout SECS] [--json]
+                        List AirPlay receivers on the LAN (mDNS)
+    capture  [--seconds SECS]
+                        Tap the system mix via WASAPI loopback and show
+                        level per 0.5 s window (proves capture works)
+    status              Print engine state
+    version             Print version
+    help                This text
 ";
 
 fn main() -> ExitCode {
-    let arg = std::env::args().nth(1).unwrap_or_else(|| "help".into());
-    match arg.as_str() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("help");
+    let rest = if args.is_empty() { &args[..] } else { &args[1..] };
+
+    match cmd {
         "--help" | "-h" | "help" => {
             print!("{HELP}");
             ExitCode::SUCCESS
@@ -39,20 +55,252 @@ fn main() -> ExitCode {
                 e.volume() * 100.0,
                 e.volume_db()
             );
-            println!("capture: system mix, {:?}", audio_capture::AudioFormat::AIRPLAY_REALTIME);
-            ExitCode::SUCCESS
-        }
-        "discover" => {
             println!(
-                "discovery is milestone 1: mdns-sd browse of _airplay._tcp.local \
-                 feeding airplay-core's TXT parser (which already handles \
-                 HomePod OS 27 records). Nothing on your LAN was queried."
+                "capture: system mix, {:?}",
+                audio_capture::AudioFormat::AIRPLAY_REALTIME
+            );
+            println!(
+                "chunk:   {} frames ({} samples interleaved)",
+                audio_capture::FRAMES_PER_CHUNK,
+                audio_capture::FRAMES_PER_CHUNK * 2
             );
             ExitCode::SUCCESS
         }
+        "discover" => cmd_discover(rest),
+        "capture" => cmd_capture(rest),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn flag_value(args: &[String], name: &str, default: u64) -> u64 {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn cmd_discover(args: &[String]) -> ExitCode {
+    let timeout = Duration::from_secs(flag_value(args, "--timeout", 6).clamp(1, 120));
+    let json = args.iter().any(|a| a == "--json");
+
+    if !json {
+        println!(
+            "browsing {} for {}s (mDNS, no Bonjour required)…",
+            discovery::AIRPLAY_SERVICE,
+            timeout.as_secs()
+        );
+    }
+
+    let receivers = match discovery::browse(timeout) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("discovery failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Feed the engine exactly like the tray app will.
+    let mut engine = Engine::new();
+    engine.start_discovery();
+    engine.set_receivers(receivers.clone());
+
+    if json {
+        println!("{}", receivers_json(&receivers));
+        return ExitCode::SUCCESS;
+    }
+
+    if receivers.is_empty() {
+        println!(
+            "\nNo AirPlay receivers answered.\n\
+             - HomePods on the same subnet? (mDNS does not cross VLANs)\n\
+             - HomePods awake? they drop off mDNS when idle on some networks\n\
+             - try again with a longer window: --timeout 10"
+        );
+    } else {
+        println!(
+            "\n{} receiver(s) — engine {:?}\n",
+            receivers.len(),
+            engine.state()
+        );
+        print_receivers(&receivers);
+    }
+    ExitCode::SUCCESS
+}
+
+fn print_receivers(receivers: &[Receiver]) {
+    for (i, r) in receivers.iter().enumerate() {
+        println!("{}. {} {}", i + 1, r.name, if r.is_homepod() { "[HomePod]" } else { "" });
+        println!("   address  {}:{}", r.host, r.port);
+        println!(
+            "   model    {}   airplay srcvers {}   os {}",
+            r.model.as_deref().unwrap_or("-"),
+            r.source_version.as_deref().unwrap_or("-"),
+            r.os_version.as_deref().unwrap_or("-"),
+        );
+        println!(
+            "   group    {}{}{}",
+            r.group_id.as_deref().unwrap_or("-"),
+            match r.group_name.as_deref() {
+                Some(n) => format!("  \"{n}\""),
+                None => String::new(),
+            },
+            if r.is_stereo_pair_member {
+                "  (stereo pair)"
+            } else {
+                ""
+            }
+        );
+        if !r.features.words.is_empty() {
+            let words: Vec<String> = r.features.words.iter().map(|w| format!("0x{w:X}")).collect();
+            println!("   features {}", words.join(","));
+        }
+        println!();
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn opt_json(v: &Option<String>) -> String {
+    match v {
+        Some(s) => format!("\"{}\"", json_escape(s)),
+        None => "null".to_string(),
+    }
+}
+
+fn receivers_json(receivers: &[Receiver]) -> String {
+    let items: Vec<String> = receivers
+        .iter()
+        .map(|r| {
+            let features: Vec<String> = r.features.words.iter().map(|w| format!("\"0x{w:X}\"")).collect();
+            format!(
+                "{{\"name\":\"{}\",\"host\":\"{}\",\"port\":{},\"model\":{},\"srcvers\":{},\
+                 \"osvers\":{},\"group_id\":{},\"homepod\":{},\"stereo_pair_member\":{},\
+                 \"features\":[{}]}}",
+                json_escape(&r.name),
+                json_escape(&r.host),
+                r.port,
+                opt_json(&r.model),
+                opt_json(&r.source_version),
+                opt_json(&r.os_version),
+                opt_json(&r.group_id),
+                r.is_homepod(),
+                r.is_stereo_pair_member,
+                features.join(",")
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn cmd_capture(args: &[String]) -> ExitCode {
+    let seconds = flag_value(args, "--seconds", 5).clamp(1, 3600);
+    let (tx, rx) = mpsc::channel();
+
+    let capture = match audio_capture::start_system_mix(tx) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("capture unavailable: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("source: {}", capture.description());
+    println!(
+        "output: {} Hz / {} ch, {} frames per chunk",
+        capture.format().sample_rate,
+        capture.format().channels,
+        audio_capture::FRAMES_PER_CHUNK
+    );
+    println!("listening for {seconds}s — play something to see a level\n");
+
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut window_start = Instant::now();
+    let mut chunks = 0usize;
+    let mut frames = 0usize;
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+    let mut samples = 0usize;
+    let mut total_chunks = 0usize;
+
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(chunk) => {
+                chunks += 1;
+                total_chunks += 1;
+                frames += chunk.frames();
+                peak = peak.max(chunk.peak());
+                for s in &chunk.samples {
+                    sum_sq += (*s as f64) * (*s as f64);
+                }
+                samples += chunk.samples.len();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if window_start.elapsed() >= Duration::from_millis(500) {
+            let rms = if samples > 0 {
+                (sum_sq / samples as f64).sqrt()
+            } else {
+                0.0
+            };
+            let db = if peak > 0.0 {
+                20.0 * (peak as f64).log10()
+            } else {
+                f64::NEG_INFINITY
+            };
+            let bar = level_bar(peak);
+            println!(
+                "  {:>5.1}s  chunks {:>4}  frames {:>6}  peak {:>5.3} ({:>6.1} dB)  rms {:.4}  {bar}",
+                total_chunks as f32 * audio_capture::FRAMES_PER_CHUNK as f32
+                    / capture.format().sample_rate as f32,
+                chunks,
+                frames,
+                peak,
+                db,
+                rms
+            );
+            window_start = Instant::now();
+            chunks = 0;
+            frames = 0;
+            peak = 0.0;
+            sum_sq = 0.0;
+            samples = 0;
+        }
+    }
+
+    println!(
+        "\ncaptured {total_chunks} chunks ({:.2}s of 44.1 kHz stereo audio) via loopback",
+        total_chunks as f32 * audio_capture::FRAMES_PER_CHUNK as f32 / 44_100.0
+    );
+    if total_chunks == 0 {
+        println!(
+            "note: the endpoint delivered no audio. On WASAPI loopback the mix is \
+             only pushed while something is actually rendering."
+        );
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn level_bar(peak: f32) -> String {
+    let n = ((peak.clamp(0.0, 1.0) * 24.0).round() as usize).min(24);
+    format!("[{}{}]", "#".repeat(n), " ".repeat(24 - n))
 }

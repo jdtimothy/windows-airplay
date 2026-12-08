@@ -1,0 +1,10 @@
+[package]
+name = "discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "mDNS/DNS-SD browsing of AirPlay receivers (_airplay._tcp.local) into airplay-core's Receiver model"
+
+[dependencies]
+airplay-core = { path = "../airplay-core" }
+mdns-sd = "0.22"

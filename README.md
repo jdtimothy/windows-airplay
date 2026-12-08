@@ -4,9 +4,11 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **repo + researched scaffold (v0.0.1)**. Nothing streams yet. The crates
-below compile and are unit-tested; the AirPlay 2 session itself is the next
-milestone, in the order at the bottom of this file.
+Status: **discovery + capture work; the AirPlay 2 session does not (v0.0.2)**.
+`windows-airplay discover` lists the receivers on the LAN and
+`windows-airplay capture` taps the system mix through WASAPI loopback and
+prints real levels. Nothing is sent to a receiver yet: HAP pairing, ALAC and
+RTP are the remaining work, in the order at the bottom of this file.
 
 ## What v1 is
 
@@ -133,45 +135,60 @@ WPF shell. That is why the engine is kept UI-free.
 ## Repo layout
 
 ```
-crates/airplay-core/   Receiver model + mDNS TXT parsing (pure Rust, tested)
-crates/audio-capture/  Capture trait, system-mix source, PCM chunk queue (tested)
+crates/airplay-core/   Receiver model + mDNS TXT parsing, group/pair marking (pure Rust, tested)
+crates/audio-capture/  Capture trait, WASAPI loopback (Windows), 48k→44.1k re-chunker (tested)
+crates/discovery/      mDNS browse of _airplay._tcp.local via `mdns-sd` → Receiver list
 crates/engine/         Stream state machine + speaker selection + volume (tested)
-apps/cli/              `windows-airplay` CLI — today's runnable scaffold
+apps/cli/              `windows-airplay` CLI — discover / capture / status
 apps/tray/             Tauri 2 tray app skeleton (Windows-only build, see its README)
 docs/RESEARCH.md       Stack research and sources
 docs/DESIGN.md         Tray-popup UX spec and engine/UI contract
 ```
 
-## Build & run (today's scaffold)
+## Build & run
 
-Prereqs on Windows: Rust stable (MSVC) via rustup. Nothing else — the
-scaffold crates have **zero external dependencies** so the first build
-cannot fail on a dependency download.
+Prereqs on Windows: Rust stable (MSVC) via rustup. Dependencies are pulled
+by cargo (`mdns-sd` for discovery; `cpal` on Windows only, for WASAPI
+loopback); `airplay-core` and `engine` stay dependency-free.
 
 ```powershell
 cargo build
 cargo test
-cargo run -p windows-airplay-cli -- --help
+cargo run -p windows-airplay-cli -- discover --timeout 5   # receivers on the LAN
+cargo run -p windows-airplay-cli -- capture --seconds 5    # WASAPI loopback levels
 cargo run -p windows-airplay-cli -- status
 ```
 
-Verified 2026-12-07 on Linux (Rust 1.100.1): `cargo test` — all unit tests
-pass; the CLI builds and runs. WASAPI and the tray app are Windows-only and
-are *not* exercised by that build.
+Verified 2026-12-08 on Windows 11 ARM64 (Rust 1.100.1, Snapdragon X2 Elite):
+`cargo test` — 22 unit tests pass; `discover` listed 7 receivers (5 HomePods
+incl. one stereo pair, 2 Apple TVs) on the LAN; `capture` pulled 498 chunks
+(3.97 s of 44.1 kHz stereo) from the Aqstic speakers in a 4 s window with a
+real level during playback and digital silence when idle. The AirPlay 2
+session itself is still unimplemented, so nothing is sent to a receiver yet.
 
 ## Next 3 build steps, in order
 
-1. **Discovery** — wire `mdns-sd` browsing for `_airplay._tcp.local` into
-   `airplay-core`, feed real TXT records through the parser that ships in
-   this scaffold, and list Joshua's HomePods from the CLI (`discover`
-   command). Exit test: both desk HomePods show up with model + features.
+1. ~~**Discovery**~~ — **done** (2026-12-08): `crates/discovery` browses
+   `_airplay._tcp.local`, the TXT parser handles HomePod OS 27's compound
+   `gid` (`uuid+0+uuid`), and pair membership is derived from a shared
+   `gid` rather than `pi`/`psi` (which every receiver advertises). Exit
+   test met: HomePods listed with model, `srcvers`, `osvers`, features.
+   Two things to know: HomePods answer mDNS lazily, so a 4 s window can
+   miss a receiver that a 6–10 s window finds; and a pair is only marked
+   when *both* halves answer in the same window (a long-lived browser in
+   the tray app will normally see both).
 2. **Pairing** — evaluate `airplay2-rs` against a real HomePod: transient
    HAP pair-setup + pair-verify, encrypted RTSP session, SETUP with PTP
    timing. Compare against pyatv as the oracle when (not if) it stalls.
    Exit test: a paired, idle session that survives 60 s and reports the
    receiver's volume.
-3. **Audio capture / stream** — `cpal` WASAPI loopback (system mix) →
-   44.1 kHz/16-bit/stereo frames of 352 samples → ALAC → encrypted RTP to
-   the paired speaker, with the engine's volume mapping applied. Then wire
-   the tray popup's connect + volume controls to it. Exit test: desktop
-   audio audible on a HomePod, volume slider works, disconnect is clean.
+   *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
+   `application/x-apple-binary-plist` when the request carries a
+   `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s
+   without them, and `OPTIONS /` also 403s unpaired.)*
+3. **Audio capture / stream** — WASAPI loopback capture landed
+   (2026-12-08, `--seconds` readout above); what is left is ALAC encoding
+   + encrypted RTP to the paired speaker, then wiring the tray popup's
+   connect + volume controls. Exit test: desktop audio audible on a
+   HomePod, volume slider works, disconnect is clean.
+

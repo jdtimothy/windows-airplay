@@ -1,13 +1,25 @@
 //! audio-capture — where the PC's system audio enters the app.
 //!
 //! V1 captures the **whole system mix** and nothing else: WASAPI loopback
-//! on the default render endpoint. The real WASAPI implementation (via
-//! `cpal`, opening the render endpoint as an input stream) lands behind
-//! the [`Capture`] trait in the next milestones; this scaffold defines
-//! the format contract and a chunk queue, and ships a silence source so
-//! the pipeline can be exercised end-to-end without hardware.
+//! on the default render endpoint. On Windows that is a `cpal` input
+//! stream opened on the default *output* device — cpal switches the WASAPI
+//! client into loopback mode for us (see `cpal::platform::wasapi::Host`).
+//!
+//! Everything that is not the OS stream — the frame format contract, the
+//! PCM queue, and the 48 kHz → 44.1 kHz / 352-frame re-chunker — is plain
+//! Rust in this crate and is unit-tested on every OS. The capture path is
+//! additionally isolated behind the [`Capture`] trait, so `engine` and the
+//! UI never see WASAPI.
 
 use std::sync::mpsc::{Receiver, Sender};
+
+pub mod chunker;
+pub use chunker::Chunker;
+
+#[cfg(windows)]
+mod wasapi_loopback;
+#[cfg(windows)]
+pub use wasapi_loopback::WasapiLoopbackCapture;
 
 /// AirPlay realtime audio is packetised in 352-frame chunks at
 /// 44.1 kHz — the frame size the whole pipeline is built around.
@@ -67,10 +79,12 @@ impl PcmChunk {
 
 #[derive(Debug)]
 pub enum CaptureError {
-    /// Platform capture not implemented in this build yet.
+    /// Platform capture not available in this build (non-Windows).
     NotImplemented(&'static str),
     /// The requested endpoint disappeared / never existed.
     NoEndpoint,
+    /// The OS audio stack refused the stream (format, busy device, …).
+    Platform(String),
 }
 
 impl std::fmt::Display for CaptureError {
@@ -78,6 +92,7 @@ impl std::fmt::Display for CaptureError {
         match self {
             CaptureError::NotImplemented(what) => write!(f, "not implemented yet: {what}"),
             CaptureError::NoEndpoint => write!(f, "no render endpoint available"),
+            CaptureError::Platform(m) => write!(f, "{m}"),
         }
     }
 }
@@ -87,22 +102,26 @@ impl std::error::Error for CaptureError {}
 pub trait Capture {
     fn source(&self) -> CaptureSource;
     fn format(&self) -> AudioFormat;
+
+    /// One-line human description for logs / the popup's debug line.
+    fn description(&self) -> String {
+        "system mix".to_string()
+    }
 }
 
 /// Start capturing the system mix, delivering chunks on `tx`.
 ///
-/// On Windows this will open the default render endpoint in WASAPI
-/// loopback mode via `cpal`. Until that milestone lands, every platform
-/// gets the honest scaffold answer.
-pub fn start_system_mix(_tx: Sender<PcmChunk>) -> Result<Box<dyn Capture>, CaptureError> {
+/// Windows opens the default render endpoint in WASAPI loopback mode via
+/// `cpal` and re-chunks to 44.1 kHz / 352 frames. Other platforms get the
+/// honest answer — the product is Windows-only.
+pub fn start_system_mix(tx: Sender<PcmChunk>) -> Result<Box<dyn Capture>, CaptureError> {
     #[cfg(windows)]
     {
-        Err(CaptureError::NotImplemented(
-            "WASAPI loopback (cpal) — milestone 3, see README \"Next 3 build steps\"",
-        ))
+        Ok(Box::new(WasapiLoopbackCapture::start(tx)?))
     }
     #[cfg(not(windows))]
     {
+        let _ = tx;
         Err(CaptureError::NotImplemented(
             "system-mix capture is Windows-only (WASAPI loopback)",
         ))
@@ -179,9 +198,13 @@ mod tests {
         assert_eq!(drain(&rx, 10).len(), 4);
     }
 
+    #[cfg(not(windows))]
     #[test]
-    fn system_mix_is_not_implemented_yet_anywhere() {
+    fn system_mix_is_windows_only() {
         let (tx, _rx) = channel();
-        assert!(start_system_mix(tx).is_err());
+        assert!(matches!(
+            start_system_mix(tx),
+            Err(CaptureError::NotImplemented(_))
+        ));
     }
 }

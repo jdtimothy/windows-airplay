@@ -4,13 +4,18 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **repo + researched scaffold (v0.0.1), discovery implemented**.
-Nothing streams yet. The crates below compile and are unit-tested;
-**Step 1 (Discovery) is code-complete** — the CLI browses the LAN over
-mDNS and lists AirPlay receivers (see "Next 3 build steps"). Its
-hardware exit test (both desk HomePods showing up) is still pending a
-run on Joshua's Windows PC on his LAN. The AirPlay 2 session itself is
-the next milestone, in the order at the bottom of this file.
+Status: **repo + researched scaffold (v0.0.1), discovery implemented,
+pairing scaffolded**. Nothing streams yet. The crates below compile
+and are unit-tested; **Step 1 (Discovery) is code-complete** — the CLI
+browses the LAN over mDNS and lists AirPlay receivers (see "Next 3
+build steps"). Its hardware exit test (both desk HomePods showing up)
+is still pending a run on Joshua's Windows PC on his LAN.
+**Step 2 (Pairing) is scaffold-complete, hardware exit test pending**:
+the client evaluation is done (`docs/PAIRING.md` — the licence-clean
+`jburnhams/airplay2-rs` line is the integration target; the original
+`airplay2-rs` line and `cidermill-airplay` are GPL and disqualified as
+dependencies), and the pairing/session state machine plus the CLI
+`pair` command are built and tested. No HAP pairing is performed yet.
 
 ## What v1 is
 
@@ -73,7 +78,7 @@ WPF shell. That is why the engine is kept UI-free.
 | UI / tray | **Tauri 2** (`tray-icon` feature) + plain HTML/TS popup | Native tray API, WebView2 is built into Windows 11, tiny binary, same language as the engine. |
 | Audio capture | **WASAPI loopback via `cpal`** (later: raw WASAPI if `cpal` limits bite) | `cpal` opens a render endpoint as an input stream on Windows — the standard, driver-free way to tap the system mix. No virtual audio cable, no kernel driver. |
 | Discovery | **`mdns-sd`** crate (`_airplay._tcp.local` / `_raop._tcp.local`) | Pure-Rust mDNS/DNS-SD; avoids depending on Apple's Bonjour service being installed. |
-| AirPlay 2 protocol | **`airplay2-rs` family of crates, evaluated first** (discovery / client / timing / audio), falling back to a sans-io core such as `cidermill-airplay` if the first path stalls | See `docs/RESEARCH.md`. We do **not** write HAP/SRP/ChaCha/PTP from scratch if a usable crate exists. |
+| AirPlay 2 protocol | **The `jburnhams/airplay2-rs` line** (package `airplay2`, MIT OR Apache-2.0, git-pinned when it lands in its own `airplay-session` crate) | Evaluated 2026-12-07 in `docs/PAIRING.md`: the original `lmcgartland/airplay2-rs` line and `cidermill-airplay` are both **GPL** and cannot be dependencies of this MIT repo. The chosen line is HomePod-unverified and needs a small feature fix to compile, so it is not a dependency yet. We do **not** write HAP/SRP/ChaCha/PTP from scratch if a usable crate exists. |
 | Audio format | PCM 44.1 kHz / 16-bit / stereo → **ALAC**, encrypted RTP (realtime stream, type 96) | What HomePods expect for live system audio; buffered AAC (type 103) is for files, not a live mix. |
 | Async | `tokio` (added when the protocol work starts) | The AirPlay client crates are tokio-based. |
 
@@ -159,14 +164,20 @@ cargo run -p windows-airplay-cli -- --help
 cargo run -p windows-airplay-cli -- status
 cargo run -p windows-airplay-cli -- discover              # 5 s mDNS browse
 cargo run -p windows-airplay-cli -- discover --timeout 10  # longer browse
+cargo run -p windows-airplay-cli -- pair "Desk Right"     # Step 2 probe
+cargo run -p windows-airplay-cli -- pair --host <homepod-ip>
 ```
 
-Verified 2026-12-07 on Linux (Rust 1.100.1): `cargo test` — 21 unit tests
+Verified 2026-12-07 on Linux (Rust 1.100.1): `cargo test` — 30 unit tests
 pass; the CLI builds and runs. `discover` ran its bounded 5 s browse and
 exited cleanly with "No AirPlay receivers found" on the build machine's
 network — expected there (it is not Joshua's home LAN, and no HomePods
-were claimed). WASAPI and the tray app are Windows-only and are *not*
-exercised by that build.
+were claimed). `pair` was verified against loopback only: an unreachable
+port fails cleanly as `Unreachable`, and a reachable port walks the
+session machine to PairSetup, where it stops with an explicit
+not-wired error. **No pairing with a real receiver has happened.**
+WASAPI and the tray app are Windows-only and are *not* exercised by
+that build.
 
 ## Next 3 build steps, in order
 
@@ -181,11 +192,20 @@ exercised by that build.
    both desk HomePods show up with model + features — can only run on
    Joshua's Windows PC on his LAN, and is **pending his run**:
    `cargo run -p windows-airplay-cli -- discover`.
-2. **Pairing** — evaluate `airplay2-rs` against a real HomePod: transient
-   HAP pair-setup + pair-verify, encrypted RTSP session, SETUP with PTP
-   timing. Compare against pyatv as the oracle when (not if) it stalls.
-   Exit test: a paired, idle session that survives 60 s and reports the
-   receiver's volume.
+2. **Pairing — evaluation + scaffold done, hardware exit test
+   pending.** The evaluation (`docs/PAIRING.md`, 2026-12-07) chose the
+   licence-clean `jburnhams/airplay2-rs` line as the integration
+   target (the original `airplay2-rs` line and `cidermill-airplay`
+   are GPL — reference only), to land pinned in its own
+   `airplay-session` crate; pyatv remains the oracle when (not if) it
+   stalls. Built now, with no new dependencies: the pairing/session
+   state machine, step plan, RTSP volume parser and TCP reachability
+   transport in `airplay-core::session`, and the CLI `pair` command
+   (`pair "<name>"` after discovery, or `pair --host <ip>`). Exit
+   test — a paired, idle session that survives 60 s and reports the
+   receiver's volume — **cannot be run without a HomePod on the LAN
+   and is pending Joshua's hardware run**; `pair` today proves
+   reachability and stops explicitly at HAP pair-setup.
 3. **Audio capture / stream** — `cpal` WASAPI loopback (system mix) →
    44.1 kHz/16-bit/stereo frames of 352 samples → ALAC → encrypted RTP to
    the paired speaker, with the engine's volume mapping applied. Then wire

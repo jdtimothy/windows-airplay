@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "airplay-core"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "alsa"
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "audio-capture"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cpal",
 ]
@@ -136,7 +136,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "discovery"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "airplay-core",
  "mdns-sd",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "airplay-core",
 ]
@@ -568,6 +568,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raop"
+version = "0.0.3"
+dependencies = [
+ "mdns-sd",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -865,12 +872,13 @@ dependencies = [
 
 [[package]]
 name = "windows-airplay-cli"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "airplay-core",
  "audio-capture",
  "discovery",
  "engine",
+ "raop",
 ]
 
 [[package]]

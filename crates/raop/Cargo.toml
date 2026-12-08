@@ -1,0 +1,9 @@
+[package]
+name = "raop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AirPlay 1 (RAOP) sender: mDNS discovery, RTSP session, L16 PCM over RTP"
+
+[dependencies]
+mdns-sd = "0.22"

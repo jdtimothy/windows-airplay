@@ -28,6 +28,9 @@ COMMANDS:
     capture  [--seconds SECS]
                         Tap the system mix via WASAPI loopback and show
                         level per 0.5 s window (proves capture works)
+    play --to NAME [--seconds SECS]
+                        Send the system mix to an AirPlay 1 speaker (RAOP,
+                        plain L16 over RTP — no pairing needed)
     status              Print engine state
     version             Print version
     help                This text
@@ -68,6 +71,7 @@ fn main() -> ExitCode {
         }
         "discover" => cmd_discover(rest),
         "capture" => cmd_capture(rest),
+        "play" => cmd_play(rest),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -81,6 +85,125 @@ fn flag_value(args: &[String], name: &str, default: u64) -> u64 {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+fn flag_str(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
+/// Stream the system mix to one AirPlay 1 speaker over RAOP.
+fn cmd_play(args: &[String]) -> ExitCode {
+    let seconds = flag_value(args, "--seconds", 10).clamp(1, 3600);
+    let Some(target) = flag_str(args, "--to") else {
+        eprintln!("play needs --to <speaker name>\n\n{HELP}");
+        return ExitCode::FAILURE;
+    };
+
+    println!("looking for \"{target}\" on the LAN…");
+    let receivers = match raop::browse::browse(Duration::from_secs(6)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("RAOP discovery failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if receivers.is_empty() {
+        eprintln!(
+            "no AirPlay 1 (RAOP) receivers answered. HomePods advertise _raop._tcp; \
+             try again with a longer window or check the speaker is awake."
+        );
+        return ExitCode::FAILURE;
+    }
+    let pick = receivers
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&target))
+        .or_else(|| {
+            let needle = target.to_lowercase();
+            receivers
+                .iter()
+                .find(|r| r.name.to_lowercase().contains(&needle))
+        });
+    let Some(receiver) = pick else {
+        let names: Vec<&str> = receivers.iter().map(|r| r.name.as_str()).collect();
+        eprintln!("no speaker matching \"{target}\". Found: {}", names.join(", "));
+        return ExitCode::FAILURE;
+    };
+
+    println!(
+        "{} at {}:{}  cn={:?} et={:?} {} Hz {} ch",
+        receiver.name,
+        receiver.addr,
+        receiver.port,
+        receiver.codecs,
+        receiver.encryption,
+        receiver.sample_rate,
+        receiver.channels
+    );
+
+    let mut session = match raop::Session::open(receiver) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("could not open RAOP session: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "session open — RTP to {} for {}s (playing whatever this PC renders)",
+        session.destination(),
+        seconds
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let capture = match audio_capture::start_system_mix(tx) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("capture unavailable: {e}");
+            session.close();
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("source: {}", capture.description());
+
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let silence = audio_capture::PcmChunk::silence(audio_capture::AudioFormat::AIRPLAY_REALTIME);
+    let mut frames_sent: u64 = 0;
+    let mut peak = 0.0f32;
+    let mut silence_packets = 0u32;
+
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(chunk) => {
+                peak = peak.max(chunk.peak());
+                frames_sent += chunk.frames() as u64;
+                if let Err(e) = session.send_pcm(&chunk.samples) {
+                    eprintln!("send failed: {e}");
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Keep RTP time moving even if the mix stalls.
+                silence_packets += 1;
+                frames_sent += silence.frames() as u64;
+                if let Err(e) = session.send_pcm(&silence.samples) {
+                    eprintln!("send failed: {e}");
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    session.close();
+    println!(
+        "done — {:.1}s of audio sent, peak {:.3} ({} silence packets)",
+        frames_sent as f32 / 44_100.0,
+        peak,
+        silence_packets
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_discover(args: &[String]) -> ExitCode {

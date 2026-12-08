@@ -4,11 +4,14 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **discovery + capture work; the AirPlay 2 session does not (v0.0.2)**.
+Status: **discovery + capture work; transport does not (v0.0.3)**.
 `windows-airplay discover` lists the receivers on the LAN and
 `windows-airplay capture` taps the system mix through WASAPI loopback and
-prints real levels. Nothing is sent to a receiver yet: HAP pairing, ALAC and
-RTP are the remaining work, in the order at the bottom of this file.
+prints real levels. `windows-airplay play --to <speaker>` speaks RAOP
+(AirPlay 1) to legacy receivers, but HomePod OS 27 refuses AirPlay 1 —
+verified — so sending audio to a HomePod still needs the AirPlay 2 session:
+HAP transient pairing, encrypted RTSP, SETUP with PTP timing, then ALAC or
+AAC-ELD in encrypted RTP.
 
 ## What v1 is
 
@@ -109,7 +112,14 @@ WPF shell. That is why the engine is kept UI-free.
 - **Apple changes the rules under you.** HomePod OS 27 broke existing
   senders: the `gid` mDNS TXT value became compound (`uuid+uuid`), the
   timing protocol negotiation changed (PTP vs NTP at SETUP), and legacy
-  RAOP (AirPlay 1) audio is reportedly no longer rendered at all. Budget
+  RAOP (AirPlay 1) audio is no longer rendered. The RAOP claim is now
+  verified, not anecdotal (2026-12-08, Kitchen, `AudioAccessory5,1`,
+  tvOS 27.2.1): the receiver answers `ANNOUNCE` with `200 OK`, then never
+  answers a UDP `SETUP` (20 s stall, two transport variants) and returns
+  `456 Header Field Not Valid` for `RTP/AVP/TCP;interleaved`. pyatv can
+  still play to the same speaker, and its log shows why — it selects
+  `AirPlayMajorVersion.AirPlayV2` and uses the HAP-encrypted stream, so
+  AirPlay 2 is the only working transport on this firmware. Budget
   for per-OS-version fixes; the scaffold's TXT parser already handles the
   compound-`gid` case.
 - **Latency is seconds, not milliseconds.** AirPlay buffers aggressively.
@@ -138,6 +148,7 @@ WPF shell. That is why the engine is kept UI-free.
 crates/airplay-core/   Receiver model + mDNS TXT parsing, group/pair marking (pure Rust, tested)
 crates/audio-capture/  Capture trait, WASAPI loopback (Windows), 48k→44.1k re-chunker (tested)
 crates/discovery/      mDNS browse of _airplay._tcp.local via `mdns-sd` → Receiver list
+crates/raop/           AirPlay 1 sender: RAOP browse, RTSP, L16 PCM over RTP (legacy receivers)
 crates/engine/         Stream state machine + speaker selection + volume (tested)
 apps/cli/              `windows-airplay` CLI — discover / capture / status
 apps/tray/             Tauri 2 tray app skeleton (Windows-only build, see its README)
@@ -185,7 +196,8 @@ session itself is still unimplemented, so nothing is sent to a receiver yet.
    *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
    `application/x-apple-binary-plist` when the request carries a
    `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s
-   without them, and `OPTIONS /` also 403s unpaired.)*
+   without them, and `OPTIONS /` also 403s unpaired. AirPlay 1 is not an
+   escape hatch: `SETUP` is refused, see the OS 27 caveat above.)*
 3. **Audio capture / stream** — WASAPI loopback capture landed
    (2026-12-08, `--seconds` readout above); what is left is ALAC encoding
    + encrypted RTP to the paired speaker, then wiring the tray popup's

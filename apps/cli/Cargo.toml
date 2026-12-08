@@ -10,6 +10,6 @@ name = "windows-airplay"
 path = "src/main.rs"
 
 [dependencies]
-airplay-core = { path = "../../crates/airplay-core" }
+airplay-core = { path = "../../crates/airplay-core", features = ["discovery"] }
 audio-capture = { path = "../../crates/audio-capture" }
 engine = { path = "../../crates/engine" }

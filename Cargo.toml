@@ -4,6 +4,7 @@ members = [
     "crates/airplay-core",
     "crates/audio-capture",
     "crates/discovery",
+    "crates/hap",
     "crates/raop",
     "crates/engine",
     "apps/cli",
@@ -16,4 +17,4 @@ exclude = ["apps/tray/src-tauri"]
 [workspace.package]
 edition = "2021"
 license = "MIT"
-version = "0.0.3"
+version = "0.0.4"

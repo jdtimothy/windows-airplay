@@ -31,6 +31,8 @@ COMMANDS:
     play --to NAME [--seconds SECS]
                         Send the system mix to an AirPlay 1 speaker (RAOP,
                         plain L16 over RTP — no pairing needed)
+    pair --to NAME      Run HAP transient pair-setup and derive the
+                        AirPlay 2 control-channel keys (milestone 2)
     status              Print engine state
     version             Print version
     help                This text
@@ -72,6 +74,7 @@ fn main() -> ExitCode {
         "discover" => cmd_discover(rest),
         "capture" => cmd_capture(rest),
         "play" => cmd_play(rest),
+        "pair" => cmd_pair(rest),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -204,6 +207,65 @@ fn cmd_play(args: &[String]) -> ExitCode {
         silence_packets
     );
     ExitCode::SUCCESS
+}
+
+/// HAP transient pair-setup against one receiver (milestone 2, step 1).
+fn cmd_pair(args: &[String]) -> ExitCode {
+    let Some(target) = flag_str(args, "--to") else {
+        eprintln!("pair needs --to <speaker name>\n\n{HELP}");
+        return ExitCode::FAILURE;
+    };
+
+    println!("looking for \"{target}\" on the LAN…");
+    let receivers = match discovery::browse(Duration::from_secs(6)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("discovery failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pick = receivers
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&target))
+        .or_else(|| {
+            let needle = target.to_lowercase();
+            receivers
+                .iter()
+                .find(|r| r.name.to_lowercase().contains(&needle))
+        });
+    let Some(receiver) = pick else {
+        let names: Vec<&str> = receivers.iter().map(|r| r.name.as_str()).collect();
+        eprintln!("no speaker matching \"{target}\". Found: {}", names.join(", "));
+        return ExitCode::FAILURE;
+    };
+
+    println!(
+        "pairing with {} ({}:{}, model {})…",
+        receiver.name,
+        receiver.host,
+        receiver.port,
+        receiver.model.as_deref().unwrap_or("-")
+    );
+
+    let start = Instant::now();
+    match hap::pair_transient(&receiver.host, receiver.port) {
+        Ok(keys) => {
+            println!(
+                "paired in {:?} — HAP transient pair-setup completed",
+                start.elapsed()
+            );
+            println!(
+                "control keys derived: write {} bytes, read {} bytes (not printed)",
+                keys.write.len(),
+                keys.read.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("pairing failed after {:?}: {e}", start.elapsed());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn cmd_discover(args: &[String]) -> ExitCode {

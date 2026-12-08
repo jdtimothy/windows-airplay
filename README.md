@@ -4,10 +4,11 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **discovery + capture work; transport does not (v0.0.3)**.
+Status: **discovery, capture and HAP pairing work; streaming does not (v0.0.4)**.
 `windows-airplay discover` lists the receivers on the LAN and
 `windows-airplay capture` taps the system mix through WASAPI loopback and
-prints real levels. `windows-airplay play --to <speaker>` speaks RAOP
+prints real levels. `windows-airplay pair --to <speaker>` completes HAP transient pair-setup
+and derives the AirPlay 2 control keys. `windows-airplay play --to <speaker>` speaks RAOP
 (AirPlay 1) to legacy receivers, but HomePod OS 27 refuses AirPlay 1 —
 verified — so sending audio to a HomePod still needs the AirPlay 2 session:
 HAP transient pairing, encrypted RTSP, SETUP with PTP timing, then ALAC or
@@ -148,6 +149,7 @@ WPF shell. That is why the engine is kept UI-free.
 crates/airplay-core/   Receiver model + mDNS TXT parsing, group/pair marking (pure Rust, tested)
 crates/audio-capture/  Capture trait, WASAPI loopback (Windows), 48k→44.1k re-chunker (tested)
 crates/discovery/      mDNS browse of _airplay._tcp.local via `mdns-sd` → Receiver list
+crates/hap/            HAP transient pair-setup: TLV8, SRP-6a (3072/SHA-512), stream keys
 crates/raop/           AirPlay 1 sender: RAOP browse, RTSP, L16 PCM over RTP (legacy receivers)
 crates/engine/         Stream state machine + speaker selection + volume (tested)
 apps/cli/              `windows-airplay` CLI — discover / capture / status
@@ -188,11 +190,13 @@ session itself is still unimplemented, so nothing is sent to a receiver yet.
    miss a receiver that a 6–10 s window finds; and a pair is only marked
    when *both* halves answer in the same window (a long-lived browser in
    the tray app will normally see both).
-2. **Pairing** — evaluate `airplay2-rs` against a real HomePod: transient
-   HAP pair-setup + pair-verify, encrypted RTSP session, SETUP with PTP
-   timing. Compare against pyatv as the oracle when (not if) it stalls.
-   Exit test: a paired, idle session that survives 60 s and reports the
-   receiver's volume.
+2. **Pairing** — HAP transient pair-setup **works** (2026-12-08, Kitchen,
+   `AudioAccessory5,1`, tvOS 27.2.1): `windows-airplay pair --to Kitchen`
+   completes M1→M4 in ~0.8 s and derives the 32-byte control read/write
+   keys. `crates/hap` implements TLV8, keep-alive HTTP on :7000, and SRP-6a
+   on the RFC 5054 3072-bit group with SHA-512. What is left of this step:
+   the ChaCha20-Poly1305 framed control channel on those keys, then the
+   encrypted RTSP `SETUP` with PTP timing.
    *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
    `application/x-apple-binary-plist` when the request carries a
    `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s

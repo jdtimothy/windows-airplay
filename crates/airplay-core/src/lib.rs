@@ -1,14 +1,17 @@
-//! airplay-core — the pure, I/O-free heart of the AirPlay 2 sender.
+//! airplay-core — the pure heart of the AirPlay 2 sender.
 //!
-//! Today this crate models a discovered receiver and parses the mDNS
+//! This crate models a discovered receiver and parses the mDNS
 //! TXT records an AirPlay receiver advertises (`_airplay._tcp.local`).
-//! Discovery I/O (via `mdns-sd`) and the RTSP/HAP session land in later
-//! milestones and will feed real records through these parsers.
+//! The mapping from a resolved mDNS service to a [`Receiver`] is pure
+//! and unit-tested on any OS; the live mDNS browse itself lives in the
+//! `discovery` module (behind the `discovery` cargo feature) and feeds
+//! real records through these parsers. The RTSP/HAP session lands in a
+//! later milestone.
 //!
-//! Everything here is original code written for this project, unit-tested
-//! on any OS.
+//! Everything here is original code written for this project.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 /// A group identifier advertised by a receiver.
 ///
@@ -85,6 +88,22 @@ impl Features {
     }
 }
 
+impl std::fmt::Display for Features {
+    /// The words as advertised, e.g. `0x4A7FDFD5,0xBC354BD0`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.words.is_empty() {
+            return write!(f, "(none advertised)");
+        }
+        for (i, w) in self.words.iter().enumerate() {
+            if i > 0 {
+                write!(f, ",")?;
+            }
+            write!(f, "0x{w:08X}")?;
+        }
+        Ok(())
+    }
+}
+
 /// One discovered AirPlay receiver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receiver {
@@ -155,6 +174,97 @@ impl Receiver {
             .map(|m| m.starts_with("AudioAccessory"))
             .unwrap_or(false)
     }
+
+    /// Build a receiver from a *resolved* mDNS service: the instance
+    /// name, its host name, the addresses it resolved to, its port and
+    /// its TXT properties. The host stored on the receiver is the first
+    /// IPv4 address when one resolved, else the first address of any
+    /// family, else the host name — see [`pick_address`].
+    pub fn from_resolved(
+        name: impl Into<String>,
+        hostname: &str,
+        addresses: &[IpAddr],
+        port: u16,
+        txt: &HashMap<String, String>,
+    ) -> Receiver {
+        Receiver::from_txt(name, pick_address(addresses, hostname), port, txt)
+    }
+}
+
+/// Pick the address a session should dial: first IPv4 address wins
+/// (HomePods are reached over IPv4 on a typical home LAN and it keeps
+/// logs readable), then any other address, then the host name itself
+/// when the service resolved to no address at all.
+pub fn pick_address(addresses: &[IpAddr], hostname: &str) -> String {
+    if let Some(ip) = addresses.iter().find(|a| a.is_ipv4()) {
+        return ip.to_string();
+    }
+    if let Some(ip) = addresses.first() {
+        return ip.to_string();
+    }
+    hostname.to_string()
+}
+
+/// Extract the instance name from a DNS-SD full name, e.g.
+/// `"Desk Right._airplay._tcp.local."` with service type
+/// `"_airplay._tcp.local."` yields `"Desk Right"`. Falls back to the
+/// first label when the suffix does not match.
+pub fn instance_name(fullname: &str, service_type: &str) -> String {
+    let suffix = format!(".{}", service_type.trim_end_matches('.'));
+    if let Some(name) = fullname.trim_end_matches('.').strip_suffix(&suffix) {
+        return name.to_string();
+    }
+    fullname
+        .trim_end_matches('.')
+        .split('.')
+        .next()
+        .unwrap_or(fullname)
+        .to_string()
+}
+
+/// Which mDNS service a receiver was found through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceKind {
+    /// `_airplay._tcp.local.` — the AirPlay 2 service; authoritative
+    /// for v1 (port, TXT `model`/`features` for the session layer).
+    AirPlay,
+    /// `_raop._tcp.local.` — the legacy RAOP service the same physical
+    /// receiver also advertises.
+    Raop,
+}
+
+/// A receiver plus the service it was discovered through, before
+/// de-duplication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundReceiver {
+    pub receiver: Receiver,
+    pub source: ServiceKind,
+}
+
+/// Merge everything a browse found into one list of receivers.
+///
+/// The same physical receiver advertises both `_airplay` and `_raop`;
+/// it must appear once. Grouping is by instance name (case-insensitive);
+/// the `_airplay` entry wins because its port/TXT are what the AirPlay 2
+/// session uses, and a `_raop`-only receiver is still listed (it is a
+/// real speaker, just one v1 may not be able to stream to yet).
+/// Output is sorted by name so CLI output and tests are deterministic.
+pub fn merge_receivers(found: Vec<FoundReceiver>) -> Vec<Receiver> {
+    let mut by_name: Vec<(String, FoundReceiver)> = Vec::new();
+    for item in found {
+        let key = item.receiver.name.to_ascii_lowercase();
+        match by_name.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, existing)) => {
+                if existing.source == ServiceKind::Raop && item.source == ServiceKind::AirPlay {
+                    *existing = item;
+                }
+            }
+            None => by_name.push((key, item)),
+        }
+    }
+    let mut receivers: Vec<Receiver> = by_name.into_iter().map(|(_, f)| f.receiver).collect();
+    receivers.sort_by_key(|a| a.name.to_ascii_lowercase());
+    receivers
 }
 
 #[cfg(test)]
@@ -215,5 +325,71 @@ mod tests {
         assert_eq!(r.os_version.as_deref(), Some("27.0"));
         assert!(r.group_id.is_some());
         assert!(r.describe().contains("Desk Right"));
+    }
+
+    #[test]
+    fn features_display_matches_advertised_form() {
+        let f = Features::parse("0x4A7FDFD5,0xBC354BD0");
+        assert_eq!(f.to_string(), "0x4A7FDFD5,0xBC354BD0");
+        assert_eq!(Features::default().to_string(), "(none advertised)");
+    }
+
+    #[test]
+    fn pick_address_prefers_ipv4_then_any_then_hostname() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let v6: IpAddr = Ipv6Addr::LOCALHOST.into();
+        let v4: IpAddr = Ipv4Addr::new(192, 168, 1, 50).into();
+        assert_eq!(pick_address(&[v6, v4], "desk.local"), "192.168.1.50");
+        assert_eq!(pick_address(&[v6], "desk.local"), "::1");
+        assert_eq!(pick_address(&[], "desk.local"), "desk.local");
+    }
+
+    #[test]
+    fn instance_name_strips_service_suffix() {
+        assert_eq!(
+            instance_name("Desk Right._airplay._tcp.local.", "_airplay._tcp.local."),
+            "Desk Right"
+        );
+        assert_eq!(
+            instance_name("Kitchen._raop._tcp.local.", "_raop._tcp.local."),
+            "Kitchen"
+        );
+        // Mismatched suffix: fall back to the first label, never panic.
+        assert_eq!(
+            instance_name("Porch._other._tcp.local.", "_airplay._tcp.local."),
+            "Porch"
+        );
+    }
+
+    #[test]
+    fn from_resolved_feeds_txt_through_parser() {
+        use std::net::Ipv4Addr;
+        let props = txt(&[
+            ("model", "AudioAccessory5,1"),
+            ("features", "0x4A7FDFD5,0xBC354BD0"),
+        ]);
+        let addrs = [IpAddr::from(Ipv4Addr::new(192, 168, 1, 51))];
+        let r = Receiver::from_resolved("Desk Left", "deskleft.local", &addrs, 7000, &props);
+        assert_eq!(r.host, "192.168.1.51");
+        assert_eq!(r.port, 7000);
+        assert!(r.is_homepod());
+        assert_eq!(r.features.words.len(), 2);
+    }
+
+    #[test]
+    fn merge_prefers_airplay_entry_and_sorts() {
+        let airplay = Receiver::from_txt("Desk Right", "192.168.1.50", 7000, &txt(&[]));
+        let raop = Receiver::from_txt("Desk Right", "192.168.1.50", 5000, &txt(&[]));
+        let kitchen = Receiver::from_txt("Kitchen", "192.168.1.60", 5000, &txt(&[]));
+        let merged = merge_receivers(vec![
+            FoundReceiver { receiver: raop, source: ServiceKind::Raop },
+            FoundReceiver { receiver: kitchen, source: ServiceKind::Raop },
+            FoundReceiver { receiver: airplay, source: ServiceKind::AirPlay },
+        ]);
+        assert_eq!(merged.len(), 2);
+        // Sorted by name; the Desk Right entry is the _airplay one (7000).
+        assert_eq!(merged[0].name, "Desk Right");
+        assert_eq!(merged[0].port, 7000);
+        assert_eq!(merged[1].name, "Kitchen");
     }
 }

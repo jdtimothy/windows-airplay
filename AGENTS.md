@@ -23,12 +23,15 @@ before touching the protocol layer — the stack choices are deliberate.
 
 ## Build & test
 
-Scaffold crates (zero external dependencies):
+Workspace crates (the only external dependency so far is `mdns-sd`,
+behind `airplay-core`'s `discovery` feature, enabled by the CLI;
+`airplay-core` without that feature stays dependency-free):
 
 ```powershell
 cargo build          # workspace: airplay-core, audio-capture, engine, cli
 cargo test           # unit tests, all crates
 cargo run -p windows-airplay-cli -- --help
+cargo run -p windows-airplay-cli -- discover   # bounded (5 s) mDNS browse
 ```
 
 On Windows, for the real app (later milestones):

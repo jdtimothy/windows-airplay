@@ -4,9 +4,13 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **repo + researched scaffold (v0.0.1)**. Nothing streams yet. The crates
-below compile and are unit-tested; the AirPlay 2 session itself is the next
-milestone, in the order at the bottom of this file.
+Status: **repo + researched scaffold (v0.0.1), discovery implemented**.
+Nothing streams yet. The crates below compile and are unit-tested;
+**Step 1 (Discovery) is code-complete** — the CLI browses the LAN over
+mDNS and lists AirPlay receivers (see "Next 3 build steps"). Its
+hardware exit test (both desk HomePods showing up) is still pending a
+run on Joshua's Windows PC on his LAN. The AirPlay 2 session itself is
+the next milestone, in the order at the bottom of this file.
 
 ## What v1 is
 
@@ -153,18 +157,30 @@ cargo build
 cargo test
 cargo run -p windows-airplay-cli -- --help
 cargo run -p windows-airplay-cli -- status
+cargo run -p windows-airplay-cli -- discover              # 5 s mDNS browse
+cargo run -p windows-airplay-cli -- discover --timeout 10  # longer browse
 ```
 
-Verified 2026-12-07 on Linux (Rust 1.100.1): `cargo test` — all unit tests
-pass; the CLI builds and runs. WASAPI and the tray app are Windows-only and
-are *not* exercised by that build.
+Verified 2026-12-07 on Linux (Rust 1.100.1): `cargo test` — 21 unit tests
+pass; the CLI builds and runs. `discover` ran its bounded 5 s browse and
+exited cleanly with "No AirPlay receivers found" on the build machine's
+network — expected there (it is not Joshua's home LAN, and no HomePods
+were claimed). WASAPI and the tray app are Windows-only and are *not*
+exercised by that build.
 
 ## Next 3 build steps, in order
 
-1. **Discovery** — wire `mdns-sd` browsing for `_airplay._tcp.local` into
-   `airplay-core`, feed real TXT records through the parser that ships in
-   this scaffold, and list Joshua's HomePods from the CLI (`discover`
-   command). Exit test: both desk HomePods show up with model + features.
+1. **Discovery — code done, hardware exit test pending.** `mdns-sd`
+   browsing for `_airplay._tcp.local` (plus `_raop._tcp.local`, merged
+   so each physical receiver lists once, `_airplay` entry winning) is
+   wired into `airplay-core` behind its `discovery` feature; real TXT
+   records feed through the scaffold's parser, and the CLI `discover`
+   command lists receivers with name, model, features and address:port.
+   `mdns-sd` is Apache-2.0 OR MIT (licence checked before adding; its
+   transitive deps are all MIT/Apache-2.0/BSD-3-Clause). Exit test —
+   both desk HomePods show up with model + features — can only run on
+   Joshua's Windows PC on his LAN, and is **pending his run**:
+   `cargo run -p windows-airplay-cli -- discover`.
 2. **Pairing** — evaluate `airplay2-rs` against a real HomePod: transient
    HAP pair-setup + pair-verify, encrypted RTSP session, SETUP with PTP
    timing. Compare against pyatv as the oracle when (not if) it stalls.

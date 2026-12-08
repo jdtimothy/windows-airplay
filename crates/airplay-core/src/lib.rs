@@ -5,8 +5,9 @@
 //! The mapping from a resolved mDNS service to a [`Receiver`] is pure
 //! and unit-tested on any OS; the live mDNS browse itself lives in the
 //! `discovery` module (behind the `discovery` cargo feature) and feeds
-//! real records through these parsers. The RTSP/HAP session lands in a
-//! later milestone.
+//! real records through these parsers. The pairing/session scaffold
+//! lives in the `session` module (see `docs/PAIRING.md` for what is
+//! and is not wired).
 //!
 //! Everything here is original code written for this project.
 
@@ -15,6 +16,7 @@ use std::net::IpAddr;
 
 #[cfg(feature = "discovery")]
 pub mod discovery;
+pub mod session;
 
 /// A group identifier advertised by a receiver.
 ///

@@ -153,7 +153,7 @@ crates/hap/            HAP transient pair-setup: TLV8, SRP-6a (3072/SHA-512), st
 crates/raop/           AirPlay 1 sender: RAOP browse, RTSP, L16 PCM over RTP (legacy receivers)
 crates/engine/         Stream state machine + speaker selection + volume (tested)
 apps/cli/              `windows-airplay` CLI — discover / capture / status
-apps/tray/             Tauri 2 tray app skeleton (Windows-only build, see its README)
+apps/tray/             Tauri 2 tray app: speaker list, connect/disconnect, volume
 docs/RESEARCH.md       Stack research and sources
 docs/DESIGN.md         Tray-popup UX spec and engine/UI contract
 ```
@@ -178,6 +178,23 @@ incl. one stereo pair, 2 Apple TVs) on the LAN; `capture` pulled 498 chunks
 (3.97 s of 44.1 kHz stereo) from the Aqstic speakers in a 4 s window with a
 real level during playback and digital silence when idle. The AirPlay 2
 session itself is still unimplemented, so nothing is sent to a receiver yet.
+
+## Tray app
+
+`apps/tray` is wired to the same crates the CLI uses: `speakers()` browses and
+fills the engine's list, `connect(name)` pairs, runs the encrypted SETUP and
+starts a background thread that streams the system mix, `disconnect()` stops
+it, and `set_volume(pct)` reaches the live session (the receiver refuses volume
+changes without one). The popup polls `status()` once a second.
+
+```powershell
+cd apps	ray
+npm install
+npm run tauri dev            # tray icon + popup, debug build
+npx tauri build --no-bundle  # release binary only (no installer)
+```
+
+The tray icon is generated (a blue speaker glyph) under `src-tauri/icons`.
 
 ## Next 3 build steps, in order
 

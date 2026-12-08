@@ -1,51 +1,163 @@
-/* Popup styling: small, dark, close-to-native. The window itself is
-   frameless and sized in tauri.conf.json (320 x 360). */
+/* Popup styling: small, dark, no OS chrome. Colours are deliberately plain so
+   the window looks at home next to Windows' own tray flyouts. */
+
 :root {
   color-scheme: dark;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 14px;
+  --bg: #1b1b1f;
+  --panel: #24242a;
+  --text: #f2f2f5;
+  --muted: #9a9aa5;
+  --accent: #3d8bfd;
+  --danger: #ff6b6b;
+  --border: #34343c;
 }
+
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
-  background: #202020;
-  color: #f3f3f3;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  background: var(--bg);
+  color: var(--text);
+  user-select: none;
 }
-#popup {
-  padding: 12px 14px;
+
+main {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  padding: 12px;
+  height: 100vh;
 }
+
 header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
 }
-.title { font-weight: 600; }
-.dot {
-  width: 10px; height: 10px; border-radius: 50%;
-  background: #8a8a8a;
+
+h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
-.dot.streaming { background: #4cc38a; }
-h2 {
-  font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
-  color: #a3a3a3; margin: 0 0 6px;
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
 }
-#speakers { list-style: none; margin: 0; padding: 0; }
-#speakers li {
-  padding: 8px 10px; border-radius: 6px; cursor: pointer;
+
+button:hover:not(:disabled) {
+  border-color: #4a4a55;
 }
-#speakers li:hover { background: #2c2c2c; }
-#speakers li.selected { background: #094771; }
-#speakers li.empty { cursor: default; color: #a3a3a3; }
-#speakers li.empty:hover { background: transparent; }
-#connect {
-  padding: 8px; border: 0; border-radius: 6px;
-  background: #0067c0; color: white; font: inherit; cursor: pointer;
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
-#connect:hover { background: #1975c5; }
-input[type="range"] { flex: 1; }
-section[aria-label="Volume"] {
-  display: flex; align-items: center; gap: 8px;
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
 }
-.error { color: #ff8a80; margin: 0; }
+
+#speakers {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.speaker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.speaker:hover {
+  background: var(--panel);
+}
+
+.speaker.selected {
+  border-color: var(--accent);
+  background: #232c3d;
+}
+
+.speaker .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speaker .meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.empty {
+  color: var(--muted);
+  margin: 4px 2px;
+}
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.volume label {
+  color: var(--muted);
+  width: 48px;
+}
+
+.volume input {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.volume output {
+  width: 38px;
+  text-align: right;
+  color: var(--muted);
+}
+
+footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.error {
+  color: var(--danger);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

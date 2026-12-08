@@ -11,3 +11,9 @@ pairing.json
 .env
 .DS_Store
 Thumbs.db
+
+# Tauri tray build output
+apps/tray/node_modules/
+apps/tray/dist/
+apps/tray/src-tauri/target/
+apps/tray/src-tauri/gen/

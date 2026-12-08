@@ -1,14 +1,13 @@
 [package]
 name = "windows-airplay-tray"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Tauri 2 tray shell for windows-airplay (skeleton — not yet wired to the engine)"
+description = "Tauri 2 tray app for windows-airplay: speaker list, connect, volume"
 
-# NOT a member of the root workspace (see root Cargo.toml `exclude`).
-# When this is wired up, the engine is added by path:
-#   engine = { path = "../../../crates/engine" }
-
+# NOT a member of the root workspace (see root Cargo.toml `exclude`) so the
+# Tauri dependency tree cannot break the engine crates' build. The workspace
+# crates are pulled in by path instead.
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -16,6 +15,13 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+airplay-core = { path = "../../../crates/airplay-core" }
+airplay2 = { path = "../../../crates/airplay2" }
+audio-capture = { path = "../../../crates/audio-capture" }
+discovery = { path = "../../../crates/discovery" }
+engine = { path = "../../../crates/engine" }
+hap = { path = "../../../crates/hap" }
 
 [profile.release]
 lto = true

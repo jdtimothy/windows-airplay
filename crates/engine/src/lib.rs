@@ -135,27 +135,31 @@ impl Engine {
 
     /// Begin connecting to the selected receiver.
     ///
-    /// Scaffold behaviour: transitions to `Connecting` and records the
-    /// honest blocker — the pairing/session state machine exists in
-    /// `airplay_core::session` (Step 2 scaffold, see `docs/PAIRING.md`),
-    /// but no transport in this build performs HAP pair-setup yet, so
-    /// there is no session to stream over. When the `airplay-session`
-    /// transport lands, this is where it plugs in.
+    /// The engine owns state only: the caller (CLI or tray) performs the real
+    /// work — HAP transient pair-setup, encrypted RTSP SETUP and the audio
+    /// thread — and reports back through [`mark_streaming`](Self::mark_streaming)
+    /// or [`fail`](Self::fail).
     pub fn connect(&mut self) -> Result<(), EngineError> {
-        if self.state == EngineState::Streaming {
-            return Err(EngineError::WrongState("already streaming"));
+        if self.state == EngineState::Streaming || self.state == EngineState::Connecting {
+            return Err(EngineError::WrongState("already connecting or streaming"));
         }
-        let _receiver = self
-            .selected_receiver()
+        self.selected_receiver()
             .ok_or(EngineError::NoReceiverSelected)?;
         self.state = EngineState::Connecting;
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// The session is up and audio is flowing.
+    pub fn mark_streaming(&mut self) {
+        self.state = EngineState::Streaming;
+        self.last_error = None;
+    }
+
+    /// The last operation failed; keep the message for the popup.
+    pub fn fail(&mut self, message: impl Into<String>) {
         self.state = EngineState::Failed;
-        self.last_error = Some(
-            "AirPlay 2 session not wired yet — pairing scaffold is in airplay-core::session, \
-             HAP transport is pending the hardware step (see docs/PAIRING.md)"
-                .to_string(),
-        );
-        Err(EngineError::Session(self.last_error.clone().unwrap()))
+        self.last_error = Some(message.into());
     }
 
     pub fn disconnect(&mut self) {
@@ -222,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_requires_selection_then_reports_scaffold_blocker() {
+    fn connect_requires_selection_then_moves_to_connecting() {
         let mut e = Engine::new();
         assert!(matches!(
             e.connect(),
@@ -230,8 +234,24 @@ mod tests {
         ));
         e.set_receivers(vec![receiver("Desk Right")]);
         e.select("Desk Right").unwrap();
-        assert!(e.connect().is_err());
+        assert!(e.connect().is_ok());
+        assert_eq!(e.state(), EngineState::Connecting);
+        assert!(matches!(e.connect(), Err(EngineError::WrongState(_))));
+
+        e.mark_streaming();
+        assert_eq!(e.state(), EngineState::Streaming);
+        e.disconnect();
+        assert_eq!(e.state(), EngineState::Ready);
+    }
+
+    #[test]
+    fn failure_keeps_the_message() {
+        let mut e = Engine::new();
+        e.set_receivers(vec![receiver("Desk Right")]);
+        e.select("Desk Right").unwrap();
+        e.connect().unwrap();
+        e.fail("receiver refused SETUP");
         assert_eq!(e.state(), EngineState::Failed);
-        assert!(e.last_error().unwrap().contains("docs/PAIRING.md"));
+        assert_eq!(e.last_error(), Some("receiver refused SETUP"));
     }
 }

@@ -371,6 +371,29 @@ impl Session {
         self.data_port
     }
 
+    /// Set the receiver's volume from a 0-100 slider position.
+    ///
+    /// AirPlay volume is dBFS: 0 dB is full scale, -30 dB is the bottom of
+    /// the usable range and -144 dB is the mute sentinel (pyatv's
+    /// `pct_to_dbfs` and this mapping agree).
+    pub fn set_volume_percent(&mut self, pct: f32) -> Result<f32, Error> {
+        let db = percent_to_db(pct);
+        self.set_volume_db(db)?;
+        Ok(db)
+    }
+
+    pub fn set_volume_db(&mut self, db: f32) -> Result<(), Error> {
+        let uri = self.uri.clone();
+        send_volume(&mut self.http, &uri, db)
+    }
+
+    /// Ask the receiver for `/info` and report the volume it advertises, if
+    /// the reply carries one (HomePods do not always).
+    pub fn read_volume_percent(&mut self) -> Option<f32> {
+        read_volume(&mut self.http)
+    }
+
+
     pub fn packets_sent(&self) -> u64 {
         self.packets_sent
     }
@@ -613,4 +636,88 @@ fn pcm_to_wire(samples: &[f32], little_endian: bool, out: &mut Vec<u8>) {
             out.extend_from_slice(&v.to_be_bytes());
         }
     }
+}
+
+/// 0-100 slider position to AirPlay dBFS.
+fn percent_to_db(pct: f32) -> f32 {
+    let pct = pct.clamp(0.0, 100.0);
+    if pct <= 0.0 {
+        -144.0
+    } else {
+        -30.0 * (1.0 - pct / 100.0)
+    }
+}
+
+/// Inverse of [`percent_to_db`], for reflecting a receiver-reported level.
+fn db_to_percent(db: f32) -> f32 {
+    if db <= -144.0 {
+        0.0
+    } else {
+        (1.0 - db.clamp(-30.0, 0.0) / -30.0) * 100.0
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn percent_to_db_matches_airplay_and_pyatv() {
+        assert_eq!(percent_to_db(0.0), -144.0);
+        assert!((percent_to_db(100.0) - 0.0).abs() < 1e-6);
+        assert!((percent_to_db(50.0) + 15.0).abs() < 1e-6);
+        assert!((percent_to_db(25.0) + 22.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn volume_round_trips() {
+        for pct in [5.0f32, 25.0, 50.0, 100.0] {
+            let back = db_to_percent(percent_to_db(pct));
+            assert!((back - pct).abs() < 0.001, "{pct} -> {back}");
+        }
+        assert_eq!(db_to_percent(-144.0), 0.0);
+    }
+}
+
+fn send_volume(http: &mut hap::http::Http, uri: &str, db: f32) -> Result<(), Error> {
+    let body = format!("volume: {db:.6}
+");
+    let resp = http.rtsp(
+        "SET_PARAMETER",
+        uri,
+        &[("Content-Type", "text/parameters")],
+        body.as_bytes(),
+    )?;
+    if !(200..300).contains(&resp.status) {
+        return Err(Error::Http {
+            step: "SET_PARAMETER volume",
+            status: resp.status,
+        });
+    }
+    Ok(())
+}
+
+fn read_volume(http: &mut hap::http::Http) -> Option<f32> {
+    let resp = http
+        .get(
+            "/info",
+            &[
+                ("User-Agent", "AirPlay/320.20"),
+                ("Connection", "keep-alive"),
+                ("X-Apple-HKP", "4"),
+                ("X-Apple-Device-ID", "AA:BB:CC:DD:EE:FF"),
+            ],
+        )
+        .ok()?;
+    if !(200..300).contains(&resp.status) {
+        return None;
+    }
+    let value = parse_bplist(&resp.body).ok()?;
+    let dict = value.as_dictionary()?;
+    let db = dict.get("volume").and_then(|v| v.as_real()).or_else(|| {
+        dict.get("volume")
+            .and_then(|v| v.as_unsigned_integer())
+            .map(|v| v as f64)
+    })?;
+    Some(db_to_percent(db as f32))
 }

@@ -33,9 +33,12 @@ COMMANDS:
                         plain L16 over RTP — no pairing needed)
     pair --to NAME      Run HAP transient pair-setup and derive the
                         AirPlay 2 control-channel keys (milestone 2)
-    stream --to NAME [--seconds SECS]
+    stream --to NAME [--seconds SECS] [--volume PCT]
                         Full AirPlay 2 path: pair, encrypted SETUP, then
                         send the system mix as PCM over encrypted RTP
+    volume --to NAME --pct 0-100
+                        Set the speaker's volume (opens a short session;
+                        the receiver rejects volume changes without one)
     status              Print engine state
     version             Print version
     help                This text
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
         "play" => cmd_play(rest),
         "pair" => cmd_pair(rest),
         "stream" => cmd_stream(rest),
+        "volume" => cmd_volume(rest),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -279,6 +283,86 @@ fn cmd_pair(args: &[String]) -> ExitCode {
     }
 }
 
+/// Find one receiver by name (exact, then substring).
+fn pick_receiver<'a>(
+    receivers: &'a [airplay_core::Receiver],
+    target: &str,
+) -> Option<&'a airplay_core::Receiver> {
+    receivers
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(target))
+        .or_else(|| {
+            let needle = target.to_lowercase();
+            receivers
+                .iter()
+                .find(|r| r.name.to_lowercase().contains(&needle))
+        })
+}
+
+/// Set a speaker's volume.
+///
+/// The receiver answers `455 Method Not Valid In This State` to
+/// `SET_PARAMETER volume` unless a stream session exists, so this opens a
+/// short session first (SETUP + RECORD) and tears it down afterwards.
+fn cmd_volume(args: &[String]) -> ExitCode {
+    let Some(target) = flag_str(args, "--to") else {
+        eprintln!("volume needs --to <speaker name> and --pct <0-100>
+
+{HELP}");
+        return ExitCode::FAILURE;
+    };
+    let Some(pct) = flag_str(args, "--pct").and_then(|v| v.parse::<f32>().ok()) else {
+        eprintln!(
+            "volume needs --pct <0-100>. Reading the current level is not possible:              HomePods do not report volume in /info, only over the event channel."
+        );
+        return ExitCode::FAILURE;
+    };
+    if !(0.0..=100.0).contains(&pct) {
+        eprintln!("--pct must be 0-100");
+        return ExitCode::FAILURE;
+    }
+
+    let receivers = match discovery::browse(Duration::from_secs(8)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("discovery failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(receiver) = pick_receiver(&receivers, &target) else {
+        let names: Vec<&str> = receivers.iter().map(|r| r.name.as_str()).collect();
+        eprintln!("no speaker matching \"{target}\". Found: {}", names.join(", "));
+        return ExitCode::FAILURE;
+    };
+
+    let paired = match hap::pair_and_verify(&receiver.host, receiver.port) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("pairing failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut session = match airplay2::Session::open(paired, &receiver.host) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("SETUP failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = session.set_volume_percent(pct);
+    session.close();
+    match result {
+        Ok(db) => {
+            println!("{} volume set to {pct:.0}% ({db:.1} dBFS)", receiver.name);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("set failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Full AirPlay 2 path: pair, SETUP, then stream the system mix.
 fn cmd_stream(args: &[String]) -> ExitCode {
     let seconds = flag_value(args, "--seconds", 10).clamp(1, 3600);
@@ -340,6 +424,13 @@ fn cmd_stream(args: &[String]) -> ExitCode {
         session.event_port(),
         start.elapsed()
     );
+
+    if let Some(pct) = flag_str(args, "--volume").and_then(|v| v.parse::<f32>().ok()) {
+        match session.set_volume_percent(pct) {
+            Ok(db) => println!("volume set to {pct:.0}% ({db:.1} dBFS)"),
+            Err(e) => eprintln!("could not set volume: {e}"),
+        }
+    }
 
     let (tx, rx) = mpsc::channel();
     let capture = match audio_capture::start_system_mix(tx) {

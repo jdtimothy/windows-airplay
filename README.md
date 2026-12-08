@@ -199,8 +199,20 @@ session itself is still unimplemented, so nothing is sent to a receiver yet.
    upgraded in place to HAP framing (ChaCha20-Poly1305, 1024-byte frames,
    4-zero-byte + 8-byte-LE-counter nonce, AAD = frame length) and
    `GET /info` over it returns `200` + a 1995-byte binary plist from the
-   receiver. What is left of this step: RTSP `SETUP` with the `streams`
-   plist and PTP timing negotiation.
+   receiver.
+   **RTSP `SETUP` also works** (new `crates/airplay2`): the base plist, the
+   `streams` plist with `audioFormat 0x800`, `ct: 1` (raw PCM), `spf 352`,
+   `sr 44100` and a random `shk`, then `RECORD` + `/flush`. The reply's
+   `dataPort` is where audio goes.
+   Audio path: 352-frame PCM packets (16-bit little-endian) in RTP
+   (`0xE0` first, then `0x60`) with ChaCha20-Poly1305 over each payload,
+   AAD = the header's timestamp+ssrc, the 8-byte nonce appended, plus RTCP
+   sync packets once a second on the receiver's control port and
+   retransmission replies from a 512-packet backlog.
+   Verified on hardware: SETUP returns a data port and ~1250 packets stream
+   in 10 s with real levels. **Audibility is not yet confirmed** — next
+   suspects if the speaker stays quiet: the event channel, PCM byte order,
+   and the `/feedback` keep-alive pyatv also sends.
    *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
    `application/x-apple-binary-plist` when the request carries a
    `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s

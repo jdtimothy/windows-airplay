@@ -33,6 +33,9 @@ COMMANDS:
                         plain L16 over RTP — no pairing needed)
     pair --to NAME      Run HAP transient pair-setup and derive the
                         AirPlay 2 control-channel keys (milestone 2)
+    stream --to NAME [--seconds SECS]
+                        Full AirPlay 2 path: pair, encrypted SETUP, then
+                        send the system mix as PCM over encrypted RTP
     status              Print engine state
     version             Print version
     help                This text
@@ -75,6 +78,7 @@ fn main() -> ExitCode {
         "capture" => cmd_capture(rest),
         "play" => cmd_play(rest),
         "pair" => cmd_pair(rest),
+        "stream" => cmd_stream(rest),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -273,6 +277,114 @@ fn cmd_pair(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Full AirPlay 2 path: pair, SETUP, then stream the system mix.
+fn cmd_stream(args: &[String]) -> ExitCode {
+    let seconds = flag_value(args, "--seconds", 10).clamp(1, 3600);
+    let Some(target) = flag_str(args, "--to") else {
+        eprintln!("stream needs --to <speaker name>\n\n{HELP}");
+        return ExitCode::FAILURE;
+    };
+
+    let receivers = match discovery::browse(Duration::from_secs(6)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("discovery failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pick = receivers
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&target))
+        .or_else(|| {
+            let needle = target.to_lowercase();
+            receivers
+                .iter()
+                .find(|r| r.name.to_lowercase().contains(&needle))
+        });
+    let Some(receiver) = pick else {
+        let names: Vec<&str> = receivers.iter().map(|r| r.name.as_str()).collect();
+        eprintln!("no speaker matching \"{target}\". Found: {}", names.join(", "));
+        return ExitCode::FAILURE;
+    };
+    println!(
+        "{} at {}:{} ({}), pairing…",
+        receiver.name,
+        receiver.host,
+        receiver.port,
+        receiver.model.as_deref().unwrap_or("-")
+    );
+
+    let start = Instant::now();
+    let paired = match hap::pair_and_verify(&receiver.host, receiver.port) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("pairing failed after {:?}: {e}", start.elapsed());
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("paired + encrypted in {:?}", start.elapsed());
+
+    let mut session = match airplay2::Session::open(paired, &receiver.host) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("SETUP failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "SETUP ok — RTP/UDP to {}:{} (event port {}, stream up after {:?})",
+        receiver.host,
+        session.data_port(),
+        session.event_port(),
+        start.elapsed()
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let capture = match audio_capture::start_system_mix(tx) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("capture unavailable: {e}");
+            session.close();
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("source: {}", capture.description());
+
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let silence = audio_capture::PcmChunk::silence(audio_capture::AudioFormat::AIRPLAY_REALTIME);
+    let mut peak = 0.0f32;
+    let mut silence_packets = 0u32;
+
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(chunk) => {
+                peak = peak.max(chunk.peak());
+                if let Err(e) = session.send_pcm(&chunk.samples) {
+                    eprintln!("send failed: {e}");
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                silence_packets += 1;
+                if let Err(e) = session.send_pcm(&silence.samples) {
+                    eprintln!("send failed: {e}");
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let packets = session.packets_sent();
+    session.close();
+    println!(
+        "done — {packets} RTP packets ({} frames, {:.1}s of audio), peak {peak:.3}, {silence_packets} silence blocks",
+        packets * 352,
+        (packets * 352) as f32 / 44_100.0
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_discover(args: &[String]) -> ExitCode {

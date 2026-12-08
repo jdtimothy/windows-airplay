@@ -1,11 +1,11 @@
-//! Http/1.1 over the AirPlay control port, plaintext until pairing finishes
+//! HTTP/RTSP over the AirPlay control port, plaintext until pairing finishes
 //! and ChaCha20-Poly1305 framed afterwards.
 //!
 //! HAP pairs over plain HTTP on port 7000; the *same* TCP connection is then
 //! upgraded in place — every subsequent byte in both directions is a HAP
-//! frame (`cipher::Framed`). `upgrade()` flips the mode, `request()` works
-//! before and after, and the response parser is buffered so frames that
-//! straddle TCP reads are reassembled correctly.
+//! frame (`cipher::Framed`). `upgrade()` flips the mode, `request()` and
+//! `rtsp()` work before and after, and the response parser is buffered so
+//! frames that straddle TCP reads are reassembled correctly.
 
 use crate::cipher::{CipherError, Framed};
 use std::io::{self, Read, Write};
@@ -14,19 +14,29 @@ use std::time::Duration;
 
 pub struct Response {
     pub status: u16,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 pub struct Http {
     stream: TcpStream,
     host: String,
     port: u16,
-    /// Cipher state once the connection is encrypted.
     framed: Option<Framed>,
-    /// Raw bytes read but not yet decrypted.
     wire: Vec<u8>,
-    /// Decrypted bytes not yet consumed by the response parser.
     plain: Vec<u8>,
+    cseq: u32,
+    /// RTSP session id, once SETUP has assigned one.
+    session: Option<String>,
 }
 
 impl Http {
@@ -46,10 +56,11 @@ impl Http {
             framed: None,
             wire: Vec::new(),
             plain: Vec::new(),
+            cseq: 1,
+            session: None,
         })
     }
 
-    /// Switch this connection to HAP-encrypted framing.
     pub fn upgrade(&mut self, write: &[u8; 32], read: &[u8; 32]) {
         self.framed = Some(Framed::new(write, read));
         self.wire.clear();
@@ -58,6 +69,19 @@ impl Http {
 
     pub fn is_encrypted(&self) -> bool {
         self.framed.is_some()
+    }
+
+    pub fn local_ip(&self) -> io::Result<String> {
+        Ok(self.stream.local_addr()?.ip().to_string())
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// Remember the `Session` header from a SETUP reply.
+    pub fn set_session(&mut self, id: impl Into<String>) {
+        self.session = Some(id.into());
     }
 
     pub fn post(
@@ -80,25 +104,52 @@ impl Http {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> io::Result<Response> {
-        let mut req = String::new();
-        req.push_str(&format!(
+        let mut head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\n",
             self.host, self.port
-        ));
+        );
         for (k, v) in headers {
-            req.push_str(&format!("{k}: {v}\r\n"));
+            head.push_str(&format!("{k}: {v}\r\n"));
         }
         if !body.is_empty() || method != "GET" {
-            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
-        req.push_str("\r\n");
+        head.push_str("\r\n");
+        self.exchange(head, body)
+    }
 
-        let mut bytes = req.into_bytes();
+    /// Send an RTSP/1.0 request on the (encrypted) control channel.
+    pub fn rtsp(
+        &mut self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> io::Result<Response> {
+        let cseq = self.cseq;
+        self.cseq += 1;
+        let mut head = format!("{method} {uri} RTSP/1.0\r\nCSeq: {cseq}\r\n");
+        head.push_str("User-Agent: AirPlay/550.10\r\n");
+        head.push_str("DACP-ID: 4C6F7265 6D497073\r\n");
+        head.push_str("Active-Remote: 1234567890\r\n");
+        head.push_str("Client-Instance: 4C6F7265 6D497073\r\n");
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() {
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        head.push_str("\r\n");
+        self.exchange(head, body)
+    }
+
+    fn exchange(&mut self, head: String, body: &[u8]) -> io::Result<Response> {
+        let mut bytes = head.into_bytes();
         bytes.extend_from_slice(body);
 
         if std::env::var_os("WA_HAP_DEBUG").is_some() {
             eprintln!(
-                ">>> {method} {path} ({} body bytes, encrypted={})\n{}",
+                ">>> ({} bytes, encrypted={})\n{}",
                 body.len(),
                 self.is_encrypted(),
                 String::from_utf8_lossy(&bytes)
@@ -116,7 +167,6 @@ impl Http {
         self.read_response()
     }
 
-    /// Pull bytes from the socket into `plain`, decrypting when needed.
     fn fill(&mut self) -> io::Result<()> {
         let mut buf = [0u8; 8192];
         let n = self.stream.read(&mut buf)?;
@@ -129,12 +179,12 @@ impl Http {
         match &mut self.framed {
             Some(framed) => {
                 self.wire.extend_from_slice(&buf[..n]);
-                let plain = framed
-                    .open(&mut self.wire)
-                    .map_err(|e| match e {
-                        CipherError::Auth => io::Error::new(io::ErrorKind::InvalidData, "HAP frame auth failed"),
-                        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
-                    })?;
+                let plain = framed.open(&mut self.wire).map_err(|e| match e {
+                    CipherError::Auth => {
+                        io::Error::new(io::ErrorKind::InvalidData, "HAP frame auth failed")
+                    }
+                    other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+                })?;
                 self.plain.extend_from_slice(&plain);
             }
             None => self.plain.extend_from_slice(&buf[..n]),
@@ -145,14 +195,25 @@ impl Http {
     fn read_response(&mut self) -> io::Result<Response> {
         loop {
             if let Some((head_end, status, len)) = parse_head(&self.plain) {
-                let body_start = head_end;
-                if self.plain.len() >= body_start + len {
-                    let body = self.plain[body_start..body_start + len].to_vec();
-                    self.plain.drain(..body_start + len);
+                if self.plain.len() >= head_end + len {
+                    let head = String::from_utf8_lossy(&self.plain[..head_end]).to_string();
+                    let body = self.plain[head_end..head_end + len].to_vec();
+                    self.plain.drain(..head_end + len);
+
+                    let headers: Vec<(String, String)> = head
+                        .split("\r\n")
+                        .skip(1)
+                        .filter_map(|line| line.split_once(':'))
+                        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                        .collect();
                     if std::env::var_os("WA_HAP_DEBUG").is_some() {
                         eprintln!("<<< {status} body={} bytes", body.len());
                     }
-                    return Ok(Response { status, body });
+                    return Ok(Response {
+                        status,
+                        headers,
+                        body,
+                    });
                 }
             }
             self.fill()?;
@@ -160,14 +221,12 @@ impl Http {
     }
 }
 
-/// Find the end of the header block and the declared body length.
 fn parse_head(buf: &[u8]) -> Option<(usize, u16, usize)> {
     let sep = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = &buf[..sep];
     let text = std::str::from_utf8(head).ok()?;
     let mut lines = text.split("\r\n");
-    let status_line = lines.next()?;
-    let status: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
+    let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
     let mut len = 0usize;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {

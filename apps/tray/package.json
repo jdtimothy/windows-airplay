@@ -1,0 +1,1 @@
+{"dependencies":{"@tauri-apps/api":"^2","@tauri-apps/plugin-shell":"^2"},"devDependencies":{"@tauri-apps/cli":"^2","vite":"^6"},"name":"windows-airplay-tray","private":true,"scripts":{"build":"vite build","dev":"vite","tauri":"tauri"},"type":"module","version":"0.0.1"}

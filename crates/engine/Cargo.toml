@@ -1,0 +1,9 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stream state machine: speaker selection, connect/disconnect, volume"
+
+[dependencies]
+airplay-core = { path = "../airplay-core" }

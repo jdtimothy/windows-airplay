@@ -1,0 +1,15 @@
+[package]
+name = "windows-airplay-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI front-end for the windows-airplay engine (scaffold / debugging)"
+
+[[bin]]
+name = "windows-airplay"
+path = "src/main.rs"
+
+[dependencies]
+airplay-core = { path = "../../crates/airplay-core" }
+audio-capture = { path = "../../crates/audio-capture" }
+engine = { path = "../../crates/engine" }

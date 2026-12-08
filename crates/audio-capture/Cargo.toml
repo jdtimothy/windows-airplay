@@ -1,0 +1,6 @@
+[package]
+name = "audio-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System-mix audio capture abstraction (WASAPI loopback lands behind this trait)"

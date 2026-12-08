@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>windows-airplay</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- The tray popup. One column, v1 controls only (docs/DESIGN.md):
+         speaker list, Connect/Disconnect, volume. No other window exists. -->
+    <main id="popup">
+      <header>
+        <span class="title">windows-airplay</span>
+        <span id="state-dot" class="dot idle" title="Not streaming"></span>
+      </header>
+
+      <section aria-label="Speakers">
+        <h2>Speakers</h2>
+        <ul id="speakers">
+          <!-- Populated from engine.receivers() via Tauri commands.
+               Placeholder rows so the layout can be eyeballed today: -->
+          <li class="empty">Searching the network…</li>
+        </ul>
+      </section>
+
+      <button id="connect" type="button">Connect</button>
+
+      <section aria-label="Volume">
+        <label for="volume">Volume</label>
+        <input id="volume" type="range" min="0" max="100" value="70" />
+        <span id="volume-value">70%</span>
+      </section>
+
+      <p id="error" class="error" hidden></p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

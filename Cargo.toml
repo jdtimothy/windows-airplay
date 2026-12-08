@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/airplay-core",
+    "crates/audio-capture",
+    "crates/engine",
+    "apps/cli",
+]
+# apps/tray is a Tauri app with its own Cargo manifest and a large
+# dependency tree; it is deliberately NOT a workspace member so the
+# engine crates keep a zero-dependency, anywhere-buildable scaffold.
+exclude = ["apps/tray/src-tauri"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.0.1"

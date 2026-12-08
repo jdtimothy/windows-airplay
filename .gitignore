@@ -1,0 +1,13 @@
+/target
+**/target
+Cargo.lock.orig
+node_modules/
+apps/tray/node_modules/
+apps/tray/src-tauri/target/
+apps/tray/dist/
+*.local.json
+credentials.json
+pairing.json
+.env
+.DS_Store
+Thumbs.db

@@ -1,0 +1,51 @@
+/* Popup styling: small, dark, close-to-native. The window itself is
+   frameless and sized in tauri.conf.json (320 x 360). */
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+}
+body {
+  margin: 0;
+  background: #202020;
+  color: #f3f3f3;
+}
+#popup {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.title { font-weight: 600; }
+.dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #8a8a8a;
+}
+.dot.streaming { background: #4cc38a; }
+h2 {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: #a3a3a3; margin: 0 0 6px;
+}
+#speakers { list-style: none; margin: 0; padding: 0; }
+#speakers li {
+  padding: 8px 10px; border-radius: 6px; cursor: pointer;
+}
+#speakers li:hover { background: #2c2c2c; }
+#speakers li.selected { background: #094771; }
+#speakers li.empty { cursor: default; color: #a3a3a3; }
+#speakers li.empty:hover { background: transparent; }
+#connect {
+  padding: 8px; border: 0; border-radius: 6px;
+  background: #0067c0; color: white; font: inherit; cursor: pointer;
+}
+#connect:hover { background: #1975c5; }
+input[type="range"] { flex: 1; }
+section[aria-label="Volume"] {
+  display: flex; align-items: center; gap: 8px;
+}
+.error { color: #ff8a80; margin: 0; }

@@ -1,0 +1,22 @@
+[package]
+name = "windows-airplay-tray"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "Tauri 2 tray shell for windows-airplay (skeleton — not yet wired to the engine)"
+
+# NOT a member of the root workspace (see root Cargo.toml `exclude`).
+# When this is wired up, the engine is added by path:
+#   engine = { path = "../../../crates/engine" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1

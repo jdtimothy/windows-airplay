@@ -1,0 +1,6 @@
+[package]
+name = "airplay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Receiver model and mDNS TXT parsing for AirPlay 2 senders (pure Rust, no I/O yet)"

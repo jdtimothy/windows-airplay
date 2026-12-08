@@ -132,6 +132,12 @@ pub struct Session {
     _event: Option<hap::http::Http>,
     /// Last time we sent the RTSP /feedback keep-alive.
     last_feedback: Instant,
+    /// When the first audio packet went out; pacing is measured from here.
+    stream_start: Option<Instant>,
+    /// Frames pushed so far, for the pacing target.
+    frames_pushed: u64,
+    /// How far ahead of (negative) or behind (positive) real time we are.
+    drift_ms: f32,
 }
 
 impl Session {
@@ -364,6 +370,9 @@ impl Session {
             event_port,
             _event: event_conn,
             last_feedback: Instant::now() - Duration::from_secs(10),
+            stream_start: None,
+            frames_pushed: 0,
+            drift_ms: 0.0,
         })
     }
 
@@ -398,6 +407,11 @@ impl Session {
         self.packets_sent
     }
 
+    /// Positive = we are behind real time, negative = ahead of it.
+    pub fn drift_ms(&self) -> f32 {
+        self.drift_ms
+    }
+
     pub fn event_port(&self) -> u64 {
         self.event_port
     }
@@ -426,6 +440,20 @@ impl Session {
     }
 
     fn send_packet(&mut self, payload: &[u8]) -> Result<(), Error> {
+        // Pace to wall clock: a sender that races ahead overruns the
+        // receiver's buffer, one that lags starves it. Allow 100 ms of
+        // lead, never more, and record the drift for the caller.
+        let now = Instant::now();
+        let start = *self.stream_start.get_or_insert(now);
+        let ideal = start + Duration::from_secs_f64(self.frames_pushed as f64 / 44_100.0);
+        if now + Duration::from_millis(100) < ideal {
+            std::thread::sleep(ideal - now - Duration::from_millis(100));
+        }
+        self.drift_ms = match now.checked_duration_since(ideal) {
+            Some(late) => late.as_secs_f32() * 1000.0,
+            None => -(ideal.duration_since(now).as_secs_f32() * 1000.0),
+        };
+
         let packet = build_audio_packet(
             &self.cipher,
             self.nonce,
@@ -448,6 +476,7 @@ impl Session {
         self.nonce += 1;
         self.seq = self.seq.wrapping_add(1);
         self.rtptime = self.rtptime.wrapping_add(FRAMES_PER_PACKET as u32);
+        self.frames_pushed += FRAMES_PER_PACKET as u64;
         self.packets_sent += 1;
         Ok(())
     }

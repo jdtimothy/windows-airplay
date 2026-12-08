@@ -469,11 +469,13 @@ fn cmd_stream(args: &[String]) -> ExitCode {
     }
 
     let packets = session.packets_sent();
+    let drift_ms = session.drift_ms();
     session.close();
     println!(
-        "done — {packets} RTP packets ({} frames, {:.1}s of audio), peak {peak:.3}, {silence_packets} silence blocks",
+        "done — {packets} RTP packets ({} frames, {:.1}s of audio), peak {peak:.3}, {silence_packets} silence blocks, pacing drift {:+.0} ms",
         packets * 352,
-        (packets * 352) as f32 / 44_100.0
+        (packets * 352) as f32 / 44_100.0,
+        drift_ms
     );
     ExitCode::SUCCESS
 }

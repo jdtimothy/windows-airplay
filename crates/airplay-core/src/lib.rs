@@ -13,6 +13,9 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+#[cfg(feature = "discovery")]
+pub mod discovery;
+
 /// A group identifier advertised by a receiver.
 ///
 /// Since HomePod OS 27 the `gid` TXT value can be *compound* — several

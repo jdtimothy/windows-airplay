@@ -4,7 +4,7 @@ Send **all of a Windows PC's system audio** to AirPlay speakers (HomePods first)
 — a from-scratch replacement for Airfoil for Windows (retired by Rogue Amoeba
 on Dec 23, 2019) and TuneBlade (AirPlay 1 era, dated Windows support).
 
-Status: **discovery, capture and HAP pairing work; streaming does not (v0.0.4)**.
+Status: **it works — system audio plays on a HomePod (v0.1.0)**.
 `windows-airplay discover` lists the receivers on the LAN and
 `windows-airplay capture` taps the system mix through WASAPI loopback and
 prints real levels. `windows-airplay pair --to <speaker>` completes HAP transient pair-setup

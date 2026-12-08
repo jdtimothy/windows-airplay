@@ -248,16 +248,23 @@ fn cmd_pair(args: &[String]) -> ExitCode {
     );
 
     let start = Instant::now();
-    match hap::pair_transient(&receiver.host, receiver.port) {
-        Ok(keys) => {
+    match hap::pair_and_verify(&receiver.host, receiver.port) {
+        Ok(paired) => {
             println!(
-                "paired in {:?} — HAP transient pair-setup completed",
+                "paired + encrypted in {:?} — HAP transient pair-setup and the",
                 start.elapsed()
             );
             println!(
-                "control keys derived: write {} bytes, read {} bytes (not printed)",
-                keys.write.len(),
-                keys.read.len()
+                "ChaCha20-Poly1305 control channel both work (keys {} + {} bytes, not printed)",
+                paired.keys.write.len(),
+                paired.keys.read.len()
+            );
+            let plist = paired.info_body.starts_with(b"bplist00");
+            println!(
+                "encrypted GET /info -> HTTP {} {} bytes{}",
+                paired.info_status,
+                paired.info_body.len(),
+                if plist { " (binary plist)" } else { "" }
             );
             ExitCode::SUCCESS
         }

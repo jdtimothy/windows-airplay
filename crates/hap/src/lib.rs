@@ -23,6 +23,7 @@
 //! hap_transient.py`); this crate is original Rust implementing the same wire
 //! format.
 
+pub mod cipher;
 pub mod http;
 pub mod srp;
 pub mod tlv8;
@@ -147,8 +148,10 @@ fn field<'a>(
     tlv8::get(items, ty).ok_or(PairError::MissingField { stage, field: name })
 }
 
-/// Run HAP transient pair-setup against `host:port` and return stream keys.
-pub fn pair_transient(host: &str, port: u16) -> Result<Keys, PairError> {
+/// Run HAP transient pair-setup and hand back the still-open control
+/// connection plus the derived keys, so the caller can upgrade the same
+/// socket to encrypted framing.
+fn setup(host: &str, port: u16) -> Result<(http::Http, Keys), PairError> {
     let mut http = Http::connect(host, port)?;
 
     // 1. Ask the receiver to start a pairing attempt.
@@ -194,7 +197,57 @@ pub fn pair_transient(host: &str, port: u16) -> Result<Keys, PairError> {
     }
 
     // 7. Derive the control-channel keys.
-    Ok(derive_keys(&outcome.shared)?)
+    Ok((http, derive_keys(&outcome.shared)?))
+}
+
+/// Pair and return just the keys (the milestone-2 step-1 entry point).
+pub fn pair_transient(host: &str, port: u16) -> Result<Keys, PairError> {
+    let (_http, keys) = setup(host, port)?;
+    Ok(keys)
+}
+
+/// A paired, encrypted control connection.
+pub struct Paired {
+    pub keys: Keys,
+    /// Status of the first request over the encrypted channel.
+    pub info_status: u16,
+    /// Body of `GET /info` (an Apple binary plist on HomePods).
+    pub info_body: Vec<u8>,
+    /// The upgraded connection, ready for RTSP.
+    pub http: http::Http,
+}
+
+/// Pair, upgrade the socket to HAP encryption, and prove it works by asking
+/// the receiver for `/info` over the encrypted channel.
+pub fn pair_and_verify(host: &str, port: u16) -> Result<Paired, PairError> {
+    let (mut http, keys) = setup(host, port)?;
+    http.upgrade(&keys.write, &keys.read);
+
+    let resp = http
+        .get(
+            "/info",
+            &[
+                ("User-Agent", "AirPlay/320.20"),
+                ("Connection", "keep-alive"),
+                ("X-Apple-HKP", "4"),
+                ("X-Apple-Device-ID", "AA:BB:CC:DD:EE:FF"),
+            ],
+        )
+        .map_err(PairError::Io)?;
+
+    if !(200..300).contains(&resp.status) {
+        return Err(PairError::Http {
+            stage: "encrypted GET /info",
+            status: resp.status,
+        });
+    }
+
+    Ok(Paired {
+        keys,
+        info_status: resp.status,
+        info_body: resp.body,
+        http,
+    })
 }
 
 fn derive_keys(shared: &[u8]) -> Result<Keys, PairError> {

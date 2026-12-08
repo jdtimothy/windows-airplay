@@ -194,9 +194,13 @@ session itself is still unimplemented, so nothing is sent to a receiver yet.
    `AudioAccessory5,1`, tvOS 27.2.1): `windows-airplay pair --to Kitchen`
    completes M1→M4 in ~0.8 s and derives the 32-byte control read/write
    keys. `crates/hap` implements TLV8, keep-alive HTTP on :7000, and SRP-6a
-   on the RFC 5054 3072-bit group with SHA-512. What is left of this step:
-   the ChaCha20-Poly1305 framed control channel on those keys, then the
-   encrypted RTSP `SETUP` with PTP timing.
+   on the RFC 5054 3072-bit group with SHA-512.
+   The **encrypted control channel also works** (same check): the socket is
+   upgraded in place to HAP framing (ChaCha20-Poly1305, 1024-byte frames,
+   4-zero-byte + 8-byte-LE-counter nonce, AAD = frame length) and
+   `GET /info` over it returns `200` + a 1995-byte binary plist from the
+   receiver. What is left of this step: RTSP `SETUP` with the `streams`
+   plist and PTP timing negotiation.
    *(Probed 2026-12-08: `GET /info` on port 7000 answers 200 +
    `application/x-apple-binary-plist` when the request carries a
    `User-Agent: AirPlay/<srcvers>` and `X-Apple-Device-ID`; it 403s
